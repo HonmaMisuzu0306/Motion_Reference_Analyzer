@@ -585,12 +585,11 @@ def analyze_video(req: AnalyzeRequest | None = None):
                     recipe = generate_ae_recipe(shot.model_dump())
                 recipe["difficulty"] = estimate_difficulty(recipe)
                 shot.ae_recipe = recipe
-                tracker.update_stage(
+                tracker.shot_complete(
                     "recipe_generation",
-                    completed=idx,
+                    shot_index=idx,
                     total=total_shots,
                     message=f"正在生成 {shot.shot_id} 的 AE Recipe ({idx}/{total_shots})",
-                    current_shot=idx,
                 )
             except Exception as exc:
                 shot.analysis_error = f"Recipe 失败: {exc}"

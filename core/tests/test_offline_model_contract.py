@@ -1,9 +1,44 @@
 import sys
 from types import SimpleNamespace
 
+import numpy as np
+import pytest
+
 from models.ocr_paths import validate_ocr_models
 from ocr.paddle_provider import PaddleOCRProvider
 from schemas.settings import OCRModelPaths
+
+
+@pytest.mark.parametrize('difference,expected_engines', [('none', 1), ('recognition', 2), ('orientation', 2)])
+def test_v3_language_aliases_share_only_identical_local_models(tmp_path, monkeypatch, difference, expected_engines):
+    created, predicted = [], []
+
+    class Engine:
+        def __init__(self, **options):
+            created.append(options)
+
+        def predict(self, image):
+            predicted.append(image.shape)
+            return [{'rec_texts': ['中文', 'こんにちは'], 'rec_scores': [.98, .97],
+                     'rec_polys': [[[0, 0], [40, 0], [40, 10], [0, 10]],
+                                   [[0, 20], [80, 20], [80, 30], [0, 30]]]}]
+
+    monkeypatch.setitem(sys.modules, 'paddleocr', SimpleNamespace(__version__='3.7.0', PaddleOCR=Engine))
+    for name in ['det', 'rec', 'rec2', 'orientation']:
+        path = tmp_path / name
+        path.mkdir()
+        (path / 'inference.json').write_text('{}')
+        (path / 'inference.pdiparams').write_bytes(b'test')
+        (path / 'inference.yml').write_text(f'Global:\n  model_name: PP-OCRv5_{name}\n')
+    first = OCRModelPaths(language='japan', detection_dir=tmp_path/'det', recognition_dir=tmp_path/'rec')
+    second = OCRModelPaths(language='ch', detection_dir=tmp_path/'det',
+                           recognition_dir=tmp_path/('rec2' if difference == 'recognition' else 'rec'),
+                           orientation_dir=tmp_path/'orientation' if difference == 'orientation' else None)
+    provider = PaddleOCRProvider(['japan', 'ch'], model_paths=[first, second])
+    assert provider.available
+    regions = provider.analyze_frame(np.zeros((60, 100, 3), np.uint8))
+    assert [(r.text, r.language) for r in regions] == [('中文', 'zh'), ('こんにちは', 'ja')]
+    assert len(created) == len(predicted) == expected_engines
 
 
 def test_missing_models_do_not_construct_paddle(tmp_path, monkeypatch):

@@ -114,6 +114,52 @@ def test_single_frame_range_does_not_invent_an_internal_cut(tmp_path):
     assert [(shot.start, shot.end) for shot in selected] == [(0, 1 / FPS)]
 
 
+def test_fast_gradual_transition_is_not_a_series_of_hard_cuts(tmp_path):
+    a, b = texture(), texture(76)
+    frames = [a] * 12
+    frames += [cv2.addWeighted(a, 1 - alpha, b, alpha, 0)
+               for alpha in [.2, .4, .6, .8]]
+    frames += [b] * 12
+    path = write_frames(tmp_path / 'fast-dissolve.mp4', frames)
+    for result in cuts(path, len(frames) / FPS):
+        assert result == []
+
+
+def test_repeated_two_frame_edits_keep_both_boundaries(tmp_path):
+    a, b = texture(), texture(76)
+    frames = [a] * 12 + [b, b, a, a, b, b, a, a] + [a] * 12
+    path = write_frames(tmp_path / 'fast-montage.mp4', frames)
+    for result in cuts(path, len(frames) / FPS):
+        assert result == pytest.approx([i / FPS for i in [12, 14, 16, 18]], abs=.001)
+
+
+def test_one_frame_content_insert_keeps_entry_and_exit(tmp_path):
+    a, b = texture(), texture(76)
+    path = write_frames(tmp_path / 'content-insert.mp4', [a] * 24 + [b] + [a] * 23)
+    for result in cuts(path, 2):
+        assert result == pytest.approx([1, 25 / FPS], abs=.001)
+
+
+@pytest.mark.parametrize('insert_count', [1, 5])
+def test_one_frame_montage_of_different_scenes_keeps_every_cut(tmp_path, insert_count):
+    frames = [texture()] * 12
+    frames += [texture(76 + i) for i in range(insert_count)]
+    frames += [texture(95)] * 12
+    path = write_frames(tmp_path / 'different-scenes.mp4', frames)
+    for result in cuts(path, len(frames) / FPS):
+        assert result == pytest.approx([i / FPS for i in range(12, 13 + insert_count)], abs=.001)
+
+
+def test_low_contrast_grayscale_layout_cut_survives_adaptive_filter(tmp_path):
+    a = np.full((128, 192, 3), 60, np.uint8)
+    b = a.copy()
+    a[:, :96] = 100
+    b[:96] = 100
+    path = write_frames(tmp_path / 'gray-layout.mp4', [a] * 12 + [b] * 12)
+    for result in cuts(path, 1):
+        assert result == pytest.approx([.5], abs=.001)
+
+
 def test_detector_rejects_non_monotonic_time_and_finishes_once():
     detector = SceneBoundaryDetector()
     detector.push(0, texture())

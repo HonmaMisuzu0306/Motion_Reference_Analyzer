@@ -5,8 +5,9 @@ from math import isfinite
 
 import cv2
 import numpy as np
+from scenedetect.detectors import AdaptiveDetector
 
-SCENE_DETECT_VERSION = 'spatial-affine-v4'
+SCENE_DETECT_VERSION = 'spatial-adaptive-v5'
 SCENE_CUT_THRESHOLD = 25.0
 MOTION_SIZE = 64
 _WINDOW = cv2.createHanningWindow((MOTION_SIZE, MOTION_SIZE), cv2.CV_32F)
@@ -168,6 +169,18 @@ class _Pair:
         return _motion(self.before, self.current)
 
 
+def _gradual_change(first: _Pair | None, second: _Pair | None) -> bool:
+    """Require matching spatial change directions, not just similar magnitudes."""
+    if first is None or second is None:
+        return False
+    a = (first.current.signature - first.before.signature).ravel()
+    b = (second.current.signature - second.before.signature).ravel()
+    a_size, b_size = float(np.linalg.norm(a)), float(np.linalg.norm(b))
+    if min(a_size, b_size) < .5 * max(a_size, b_size) or a_size * b_size == 0:
+        return False
+    return float(np.dot(a, b)) > .9 * a_size * b_size
+
+
 def _flash_color(before: _Frame, current: _Frame, after: _Frame, threshold: float) -> bool:
     if current.contrast > max(8.0, .25 * min(before.contrast, after.contrast)):
         return False
@@ -194,6 +207,14 @@ class SceneBoundaryDetector:
         self._pending: _Pair | None = None
         self._skip_next_boundary = False
         self._finished = False
+        # PySceneDetect's local contrast ratio rejects sustained visual changes.
+        # A one-frame window preserves adjacent two-frame edits without imposing
+        # a minimum shot duration. Spatial and flash checks still verify cuts.
+        # Keep the existing RGB threshold; an additional HSV threshold would
+        # discard low-contrast grayscale cuts even when they are isolated.
+        self._adaptive = AdaptiveDetector(min_scene_len=0, window_width=1, min_content_val=0)
+        self._frame_index = -1
+        self._adaptive_cut = False
 
     def push(self, time: float, image: np.ndarray) -> list[float]:
         if self._finished:
@@ -201,6 +222,9 @@ class SceneBoundaryDetector:
         frame = _describe(time, image)
         if self._latest is not None and time <= self._latest.time:
             raise ValueError('帧时间必须严格递增')
+        self._frame_index += 1
+        self._adaptive_cut = bool(self._adaptive.process_frame(
+            self._frame_index, frame.rgb.astype(np.uint8)))
         following = _Pair(self._latest, frame) if self._latest is not None else None
         cuts = self._decide(following)
         self._previous, self._pending = self._pending, following
@@ -223,6 +247,14 @@ class SceneBoundaryDetector:
                         or _motion(before, after) is not None):
                     return []
                 return [current.time]
+
+        # The first boundary and final boundary lack a full adaptive window.
+        # Keep their existing evidence rules within the caller's actual range.
+        if following is not None and self._frame_index >= 3 and not self._adaptive_cut:
+            # Equal neighboring scores alone cannot distinguish a dissolve
+            # from a one-frame montage. Require continuous spatial evidence.
+            if (_gradual_change(self._previous, pair) or _gradual_change(pair, following)):
+                return []
 
         # A low-score neighbor can confirm continuous motion. Estimate it only
         # when this candidate has a usable transform, then retain it for reuse.

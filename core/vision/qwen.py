@@ -1,6 +1,7 @@
 import base64
 import io
 import logging
+from math import ceil
 from pathlib import Path
 from typing import Any
 
@@ -23,8 +24,26 @@ logger = logging.getLogger(__name__)
 # 2. 0.35.0 的 Qwen3VLParser.Init 忽略 thinkValue，只有非空 assistant prefill
 #    才从 content 状态开始。显式结束思考并约束 JSON 生成，避免思考耗尽预算。
 DEFAULT_NUM_CTX = 16384
-DEFAULT_NUM_PREDICT = 8192
-OUTPUT_PROTOCOL_VERSION = "json-prefill-v1"
+DEFAULT_NUM_PREDICT = 2048
+OUTPUT_PROTOCOL_VERSION = "json-prefill-bounded-v2"
+
+
+def _bound_output_schema(schema: dict[str, Any]) -> None:
+    """Bound generated descriptions, never the user's OCR text or stored results."""
+    if schema.get('type') == 'object' and 'properties' in schema:
+        schema['required'] = [key for key in schema['properties'] if key != 'analysis_error']
+        schema['additionalProperties'] = False
+    elif schema.get('type') == 'string' and 'enum' not in schema:
+        schema['maxLength'] = 240
+    elif schema.get('type') == 'array':
+        schema['maxItems'] = 12
+    for value in schema.values():
+        if isinstance(value, dict):
+            _bound_output_schema(value)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    _bound_output_schema(item)
 
 
 class QwenVisionProvider(VisionProvider):
@@ -42,8 +61,8 @@ class QwenVisionProvider(VisionProvider):
         api_base: str = "http://127.0.0.1:11434",
         api_key: str = "ollama",
         timeout: float = 120.0,
-        num_ctx: int = DEFAULT_NUM_CTX,
-        num_predict: int = DEFAULT_NUM_PREDICT,
+        num_ctx: int | None = None,
+        num_predict: int | None = None,
     ) -> None:
         self.model_id = model_id
         # 防御旧配置：允许传入 .../v1，统一归一化为原生端点根路径
@@ -53,17 +72,39 @@ class QwenVisionProvider(VisionProvider):
         self.api_base = base
         self.api_key = api_key
         self.timeout = timeout
-        self.num_ctx = num_ctx
-        self.num_predict = num_predict
+        self.num_ctx = DEFAULT_NUM_CTX if num_ctx is None else num_ctx
+        self._automatic_context = num_ctx is None
+        self.num_predict = DEFAULT_NUM_PREDICT if num_predict is None else num_predict
+        self._automatic_output = num_predict is None
         self._client = httpx.Client(timeout=timeout)
 
     def _encode_image(self, image_path: Path) -> str:
         """将图片编码为 base64 裸串（Ollama 原生 images 字段格式）。"""
         return base64.b64encode(image_path.read_bytes()).decode("utf-8")
 
+    def _context_size(self, messages: list[dict[str, Any]]) -> int:
+        if not self._automatic_context:
+            return self.num_ctx
+        image_tokens = 0
+        text_bytes = 0
+        for message in messages:
+            text_bytes += len(message.get('content', '').encode('utf-8'))
+            for encoded in message.get('images', []):
+                with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+                    # Qwen3-VL uses 32px merged patches. Reserve above Ollama's
+                    # 1024-image-token floor for resizing and media delimiters.
+                    image_tokens += max(1280, ceil(image.width / 32) * ceil(image.height / 32))
+        required = image_tokens + ceil(text_bytes / 2) + 512 + self.num_predict
+        return min(self.num_ctx, 8192) if required <= 8192 else self.num_ctx
+
     def _json_payload(self, messages: list[dict[str, Any]], schema: dict[str, Any]) -> dict[str, Any]:
         # Do not prefill any observations: all JSON values come from the model.
-        schema["required"] = [key for key in schema["properties"] if key != "analysis_error"]
+        _bound_output_schema(schema)
+        messages = [dict(message) for message in messages]
+        messages[0]['content'] += (
+            '\n每段描述用一两句简体中文概括，不重复列举无法观察的信息。'
+            '只输出符合指定结构的完整 JSON；没有可见效果时使用空数组。'
+        )
         return {
             "model": self.model_id,
             "messages": messages + [{"role": "assistant", "content": "<think>\n\n</think>\n\n"}],
@@ -72,12 +113,19 @@ class QwenVisionProvider(VisionProvider):
             "format": schema,
             "options": {
                 "temperature": 0.2,
-                "num_ctx": self.num_ctx,
+                "num_ctx": self._context_size(messages),
                 "num_predict": self.num_predict,
             },
         }
 
     def _response_content(self, data: dict[str, Any]) -> str:
+        logger.info(
+            'VLM timing load=%.2fs prompt=%.2fs generate=%.2fs input_tokens=%s output_tokens=%s',
+            (data.get('load_duration') or 0) / 1e9,
+            (data.get('prompt_eval_duration') or 0) / 1e9,
+            (data.get('eval_duration') or 0) / 1e9,
+            data.get('prompt_eval_count'), data.get('eval_count'),
+        )
         raw = data.get("message", {}).get("content") or ""
         if data.get("done_reason") == "length" or not raw.strip():
             raise RuntimeError(
@@ -87,6 +135,23 @@ class QwenVisionProvider(VisionProvider):
                 f"thinking_len={len(data.get('message', {}).get('thinking') or '')})"
             )
         return raw
+
+    def _request_content(self, payload: dict[str, Any]) -> str:
+        for attempt in range(2):
+            response = self._client.post(f'{self.api_base}/api/chat', json=payload)
+            response.raise_for_status()
+            data = response.json()
+            try:
+                return self._response_content(data)
+            except RuntimeError:
+                if (attempt or data.get('done_reason') != 'length'
+                        or not self._automatic_context or not self._automatic_output):
+                    raise
+                logger.warning('VLM output reached its initial budget; retrying once with full budget')
+                payload = {**payload, 'options': {
+                    **payload['options'], 'num_ctx': DEFAULT_NUM_CTX, 'num_predict': 8192,
+                }}
+        raise RuntimeError('VLM generation did not complete')
 
     def _build_messages(self, images: list[Path], context: ShotContext) -> list[dict[str, Any]]:
         prompt = get_shot_analysis_prompt()
@@ -120,14 +185,7 @@ class QwenVisionProvider(VisionProvider):
         payload = self._json_payload(messages, VisionAnalysis.model_json_schema())
 
         try:
-            response = self._client.post(
-                f"{self.api_base}/api/chat",
-                json=payload,
-            )
-            response.raise_for_status()
-            data = response.json()
-
-            raw = self._response_content(data)
+            raw = self._request_content(payload)
             return parse_vision_output(raw)
 
         except (httpx.ConnectError, httpx.TimeoutException) as exc:
@@ -191,13 +249,7 @@ class QwenVisionProvider(VisionProvider):
         payload = self._json_payload(messages, TypographyAnalysis.model_json_schema())
 
         try:
-            response = self._client.post(
-                f"{self.api_base}/api/chat",
-                json=payload,
-            )
-            response.raise_for_status()
-            data = response.json()
-            raw = self._response_content(data)
+            raw = self._request_content(payload)
             return parse_typography_output(raw)
         except (httpx.ConnectError, httpx.TimeoutException) as exc:
             return TypographyAnalysis(
@@ -216,10 +268,8 @@ class QwenVisionProvider(VisionProvider):
             messages = [{'role': 'system', 'content': '你是严谨的静态画面分析助手。描述使用简体中文。'},
                         {'role': 'user', 'content': get_static_frame_prompt(),
                          'images': [self._encode_image(image)]}]
-            response = self._client.post(f'{self.api_base}/api/chat',
-                                         json=self._json_payload(messages, StaticVisionAnalysis.model_json_schema()))
-            response.raise_for_status()
-            return StaticVisionAnalysis.model_validate_json(self._response_content(response.json()))
+            raw = self._request_content(self._json_payload(messages, StaticVisionAnalysis.model_json_schema()))
+            return StaticVisionAnalysis.model_validate_json(raw)
         except Exception as exc:
             return StaticVisionAnalysis(analysis_error=f'单帧视觉分析失败：{exc}')
 
@@ -231,6 +281,8 @@ class QwenVisionProvider(VisionProvider):
             "endpoint": f"{self.api_base}/api/chat",
             "num_ctx": self.num_ctx,
             "num_predict": self.num_predict,
+            "context_policy": "image-budget-v1" if self._automatic_context else "fixed",
+            "output_policy": "expand-once-v1" if self._automatic_output else "fixed",
             "output_protocol_version": OUTPUT_PROTOCOL_VERSION,
             "supports_multi_image": self.supports_multi_image,
         }

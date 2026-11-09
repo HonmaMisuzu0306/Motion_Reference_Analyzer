@@ -212,7 +212,7 @@ function ProgressPanel({
           {!isDone && !isError && (
             <span>
               {progress.eta_seconds != null
-                ? <>预计剩余 <b className="mono">{formatElapsed(Math.ceil(progress.eta_seconds))}</b></>
+                ? <>本阶段预计剩余 <b className="mono">{formatElapsed(Math.ceil(progress.eta_seconds))}</b></>
                 : "正在估算…"}
             </span>
           )}

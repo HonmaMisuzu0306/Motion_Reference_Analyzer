@@ -29,13 +29,10 @@ class TypographyCache:
         text: str,
         model_info: dict[str, Any],
     ) -> str:
-        stat = image_path.stat() if image_path.exists() else None
-        size = stat.st_size if stat else 0
-        mtime = stat.st_mtime_ns if stat else 0
+        with image_path.open('rb') as stream:
+            image_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
         raw = json.dumps({
-            "path": str(image_path),
-            "size": size,
-            "mtime": mtime,
+            "image_hash": image_hash,
             "bbox": bbox,
             "text": text,
             "model_info": model_info,
@@ -53,11 +50,9 @@ class TypographyCache:
         text: str,
         model_info: dict[str, Any],
     ) -> TypographyAnalysis | None:
-        key = self._make_key(image_path, bbox, text, model_info)
-        path = self._cache_path(key)
-        if not path.exists():
-            return None
         try:
+            key = self._make_key(image_path, bbox, text, model_info)
+            path = self._cache_path(key)
             data = json.loads(path.read_text(encoding="utf-8"))
             analysis = TypographyAnalysis.model_validate(data)
             return None if analysis.analysis_error else analysis

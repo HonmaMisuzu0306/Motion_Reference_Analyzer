@@ -6,6 +6,8 @@ Motion Reference Analyzer（MRA）是一款面向 **静止画 MAD、Galgame OP�
 
 [下载已发布版](https://github.com/HonmaMisuzu0306/Motion_Reference_Analyzer/releases/latest) · [使用与模型准备](docs/V1_0_USAGE.md) · [v1.10.1 界面更新](docs/RELEASE_v1.10.1.md)
 
+当前开发分支的 [v1.10.2 性能测试版](docs/RELEASE_v1.10.2.md) 改善本地视觉请求预算、重复 OCR、排版缓存和剩余时间估计；实测结果与尚存限制见版本说明。
+
 ## 可以做什么
 
 | 你的任务 | MRA 提供的工具 |

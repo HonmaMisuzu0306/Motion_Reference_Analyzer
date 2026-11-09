@@ -24,6 +24,7 @@ class AnalysisProgressTracker:
     def __init__(self, project: Project) -> None:
         self.project = project
         self._progress = project.progress
+        self._stage_started_at: float | None = None
 
     def _recompute_overall(self) -> None:
         """根据 Stage 权重和当前 Stage 进度重新计算总体进度。"""
@@ -88,6 +89,8 @@ class AnalysisProgressTracker:
 
     def start_stage(self, key: str, message: str) -> None:
         """进入新的 Stage。"""
+        self._stage_started_at = time.monotonic()
+        self._progress.eta_seconds = None
         self._ensure_prior_stages_completed(key)
         stage = self._set_stage_status(key, "running")
         stage.progress = 0.0
@@ -112,7 +115,7 @@ class AnalysisProgressTracker:
         stage = self._progress.stages[key]
         stage.completed = max(0, completed)
         stage.total = max(1, total)
-        stage.progress = min(stage.completed / stage.total, 1.0)
+        stage.progress = min((stage.completed + stage.failed) / stage.total, 1.0)
         stage.message = message
 
         self._progress.current_shot = current_shot
@@ -131,7 +134,7 @@ class AnalysisProgressTracker:
         """单个 Shot 成功完成后更新进度。"""
         self.update_stage(
             key,
-            completed=shot_index,
+            completed=shot_index - self._progress.stages[key].failed,
             total=total,
             message=message,
             current_shot=shot_index,
@@ -148,7 +151,7 @@ class AnalysisProgressTracker:
         stage = self._progress.stages[key]
         stage.failed += 1
         stage.total = max(1, total)
-        stage.completed = max(0, shot_index - 1)
+        stage.completed = max(0, shot_index - stage.failed)
         stage.progress = min((stage.completed + stage.failed) / stage.total, 1.0)
         stage.message = f"{stage.message or key}: shot_{shot_index:03d} 失败"
 
@@ -156,11 +159,13 @@ class AnalysisProgressTracker:
         self._progress.total_shots = total
         self._progress.message = f"Shot {shot_index}/{total} 失败: {error}"
         self._recompute_overall()
+        self._update_eta()
 
     def complete_stage(self, key: str) -> None:
         """标记 Stage 完成。"""
         stage = self._progress.stages[key]
         stage.status = "completed"
+        self._progress.eta_seconds = None
         stage.progress = 1.0
         if stage.total == 0:
             stage.total = 1
@@ -176,6 +181,7 @@ class AnalysisProgressTracker:
         self._progress.stage = key
         self._progress.message = message
         self._progress.error = {"stage": key, "message": message}
+        self._progress.eta_seconds = None
 
     def complete_optional_stage(self, key: str, status: str, message: str) -> None:
         """Finish a nonfatal stage without falsifying its skipped/error result."""
@@ -204,6 +210,7 @@ class AnalysisProgressTracker:
         """设置全局错误状态。"""
         self._progress.status = "error"
         self._progress.stage = stage
+        self._progress.eta_seconds = None
         self._progress.message = message
         self._progress.error = {
             "stage": stage,
@@ -231,7 +238,7 @@ class AnalysisProgressTracker:
 
     def _update_eta(self) -> None:
         """根据当前运行 Stage 的已完成 Shot 平均耗时估算剩余时间。"""
-        if self._progress.started_at is None:
+        if self._stage_started_at is None:
             self._progress.eta_seconds = None
             return
 
@@ -242,11 +249,11 @@ class AnalysisProgressTracker:
 
         stage = self._progress.stages[current_stage]
         finished = stage.completed + stage.failed
-        if finished == 0 or stage.total == 0:
+        if finished < 3 or stage.total == 0:
             self._progress.eta_seconds = None
             return
 
-        elapsed = time.time() - self._progress.started_at
+        elapsed = time.monotonic() - self._stage_started_at
         avg_per_unit = elapsed / finished
         remaining = max(0, stage.total - finished)
         self._progress.eta_seconds = round(avg_per_unit * remaining, 1)

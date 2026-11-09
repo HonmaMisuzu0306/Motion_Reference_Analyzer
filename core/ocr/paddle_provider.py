@@ -126,6 +126,7 @@ class PaddleOCRProvider(OCRProvider):
             return
 
         try:
+            initialized_local_models = set()
             for lang in self.languages:
                 options = dict(lang=lang, ocr_version=self.ocr_version)
                 if self.model_paths is not None:
@@ -146,6 +147,15 @@ class PaddleOCRProvider(OCRProvider):
                             paths.orientation_dir
                         )
                 if self._version.startswith("3."):
+                    if self.model_paths is not None:
+                        # PaddleOCR 3 ignores lang when explicit local models
+                        # are supplied. Multilingual aliases must not infer
+                        # twice with identical detection/recognition weights.
+                        local_models = tuple(directory.resolve() if directory else None for directory in (
+                            paths.detection_dir, paths.recognition_dir, paths.orientation_dir))
+                        if local_models in initialized_local_models:
+                            continue
+                        initialized_local_models.add(local_models)
                     options.update(
                         use_doc_orientation_classify=False,
                         use_doc_unwarping=False,

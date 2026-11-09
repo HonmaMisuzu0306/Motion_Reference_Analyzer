@@ -63,4 +63,11 @@ def get_static_frame_prompt() -> str:
         'ae_hypothesis仅为静态层次、布局、色彩和可见效果的复现假设，并非作者工程。'
         '没有时间序列证据：严禁推断镜头运动、速度、关键帧、文字入退场、转场、节拍、'
         '任何动画，也不能把未知运动描述为静止。无法确认的信息保持unknown或空字符串。'
+        '每段说明只写一句简短中文，不重复列举缺失的信息。请按以下结构填写，'
+        'composition、color_description和ae_hypothesis中的文字均使用中文：'
+        '{"observations":{"subject_type":"unknown","subject_position":"unknown",'
+        '"background_type":"unknown","depth_layers":null,"composition":"","color_description":""},'
+        '"typography":{"has_text":false,"position":"unknown","style":"unknown"},'
+        '"visual_effects":[],"ae_hypothesis":{"layer_layout":"","color_treatment":"",'
+        '"visible_effects":"","notes":""}}'
     )

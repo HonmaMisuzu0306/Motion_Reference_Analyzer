@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 
 from schemas.vision import Observation, Typography, VisualEffect
 
-STATIC_PROMPT_VERSION = 'static-frame-zh-v1'
+STATIC_PROMPT_VERSION = 'static-frame-zh-v2'
 
 
 class StaticObservation(Observation):
