@@ -7,6 +7,9 @@ import av
 import numpy as np
 import pytest
 
+from selection.media import detect_range_scenes
+from tests.test_scene_motion import FPS, cuts, texture, write_frames
+
 SPEC = importlib.util.spec_from_file_location(
     'benchmark_scenes', Path(__file__).resolve().parents[2] / 'scripts/benchmark_scenes.py')
 benchmark = importlib.util.module_from_spec(SPEC)
@@ -93,3 +96,63 @@ def test_encoded_short_insert_and_flash_at_real_cut(tmp_path):
     for case in report['cases']:
         for mode in ('full_video', 'selected_range'):
             assert case[mode]['f1'] == 1
+
+
+@pytest.mark.parametrize('case', ['puppet_mesh', 'puppet_arm_on_twos', 'light_sweep'])
+def test_encoded_puppet_and_lighting_keep_one_shot_in_both_entry_points(tmp_path, case):
+    data = benchmark.generate_case(tmp_path, case, width=256, height=160, duration=1)
+    path = tmp_path / data['video']
+    assert cuts(path, 1) == ([], [])
+    # A short, half-open selection in the middle starts without a cached pose.
+    assert len(detect_range_scenes(path, 6 / FPS, 12 / FPS)) == 1
+
+
+@pytest.mark.parametrize('effect', ['puppet', 'sweep'])
+def test_one_frame_illustration_during_animation_keeps_both_cuts(tmp_path, effect):
+    art = texture(width=256, height=160)
+    replacement = texture(97, width=256, height=160)
+    frames = []
+    for i in range(18):
+        drawing = replacement if i == 8 else art
+        frames.append(benchmark._puppet_pose(drawing, i // 2) if effect == 'puppet'
+                      else benchmark._sweep(drawing, i))
+    path = write_frames(tmp_path / 'insert.mp4', frames)
+    for result in cuts(path, len(frames) / FPS):
+        assert result == pytest.approx([8 / FPS, 9 / FPS], abs=.001)
+
+
+def test_subject_replacement_keeps_its_boundary_during_a_light_sweep(tmp_path):
+    art = texture(width=256, height=160)
+    frames = []
+    for i in range(18):
+        drawing = art.copy()
+        drawing[26:134, 46:212] = 18 if i < 8 else 235
+        frames.append(benchmark._sweep(drawing, i))
+    path = write_frames(tmp_path / 'replacement.mp4', frames)
+    for result in cuts(path, len(frames) / FPS):
+        assert result == pytest.approx([8 / FPS], abs=.001)
+
+
+@pytest.mark.parametrize('insert', [False, True])
+def test_sweep_cannot_hide_a_change_inside_a_flat_subject(tmp_path, insert):
+    # Both fills stay darker than the same textured background. The silhouette
+    # and its contrast polarity survive the edit, including in a one-frame insert.
+    paper = 170 + texture(21, width=256, height=160) // 3
+    frames = []
+    for i in range(18):
+        drawing = paper.copy()
+        changed = i == 8 if insert else i >= 8
+        drawing[26:134, 46:212] = 125 if changed else 10
+        frames.append(benchmark._sweep(drawing, i))
+    path = write_frames(tmp_path / 'flat-subject.mp4', frames)
+    expected = [8 / FPS, 9 / FPS] if insert else [8 / FPS]
+    for result in cuts(path, len(frames) / FPS):
+        assert result == pytest.approx(expected, abs=.001)
+
+
+def test_held_pose_cut_needs_another_observed_pose_to_confirm_motion(tmp_path):
+    art = (texture(width=256, height=160) > 128).astype(np.uint8) * 255
+    a, b, c = (benchmark._puppet_pose(art, i) for i in (3, 4, 5))
+    path = write_frames(tmp_path / 'held.mp4', [a, a, b, b, c, c])
+    assert len(detect_range_scenes(path, 0, 4 / FPS)) == 2
+    assert len(detect_range_scenes(path, 0, 6 / FPS)) == 1

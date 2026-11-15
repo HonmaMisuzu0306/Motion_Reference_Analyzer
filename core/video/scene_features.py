@@ -13,10 +13,17 @@ from video.scene_continuity import (
     describe_features,
     match_features,
 )
+from video.scene_effects import (
+    FLOW_SIZE,
+    continuous_deformation,
+    continuous_light,
+    deformation,
+    light_support,
+)
 
-SCENE_DETECT_VERSION = 'spatial-local-tracks-v6'
+SCENE_DETECT_VERSION = 'spatial-pose-light-v7'
 SCENE_CUT_THRESHOLD = 25.0
-MOTION_SIZE = 64
+MOTION_SIZE = FLOW_SIZE
 _WINDOW = cv2.createHanningWindow((MOTION_SIZE, MOTION_SIZE), cv2.CV_32F)
 _PROBES = np.array([[12, 12], [52, 12], [12, 52], [52, 52], [32, 32]], np.float32)
 
@@ -172,6 +179,7 @@ def _consistent(first: _Motion | None, second: _Motion | None) -> bool:
 class _Pair:
     before: _Frame
     current: _Frame
+    held: bool = False
 
     @cached_property
     def score(self) -> float:
@@ -186,6 +194,26 @@ class _Pair:
         return match_features(self.before.features, self.current.features,
                               self.current.time - self.before.time,
                               (self.before.detail, self.current.detail))
+
+    @cached_property
+    def light(self):
+        return light_support(self.before.detail, self.current.detail)
+
+    @cached_property
+    def deformation(self):
+        return deformation(self.before.rgb, self.current.rgb)
+
+
+def _continuous_effect(first: _Pair, second: _Pair) -> bool:
+    if first.light is not None and second.light is not None:
+        if continuous_light(first.light, second.light):
+            return True
+    if first.deformation is None or second.deformation is None:
+        return False
+    return continuous_deformation(
+        first.deformation, second.deformation,
+        first.current.time - first.before.time, second.current.time - second.before.time,
+        first.held or second.held)
 
 
 def _gradual_change(first: _Pair | None, second: _Pair | None) -> bool:
@@ -210,7 +238,7 @@ def _flash_color(before: _Frame, current: _Frame, after: _Frame, threshold: floa
 
 
 class SceneBoundaryDetector:
-    """One-frame lookahead; retains at most three bounded frame descriptors.
+    """Use adjacent frames for edits and up to three distinct poses to verify effects.
 
     For A -> flash -> A, publish no cut. For A -> flash -> B, publish one cut
     at the flash PTS (first observed change), not B's later PTS. Only provided
@@ -226,6 +254,10 @@ class SceneBoundaryDetector:
         self._pending: _Pair | None = None
         self._skip_next_boundary = False
         self._finished = False
+        self._pose: _Frame | None = None
+        self._pose_change: _Pair | None = None
+        self._pose_cut = False
+        self._holds = 0
         # PySceneDetect's local contrast ratio rejects sustained visual changes.
         # A one-frame window preserves adjacent two-frame edits without imposing
         # a minimum shot duration. Spatial and flash checks still verify cuts.
@@ -245,10 +277,46 @@ class SceneBoundaryDetector:
         self._adaptive_cut = bool(self._adaptive.process_frame(
             self._frame_index, frame.rgb.astype(np.uint8)))
         following = _Pair(self._latest, frame) if self._latest is not None else None
-        cuts = self._decide(following)
+        cuts = self._review_poses(self._decide(following))
         self._previous, self._pending = self._pending, following
         self._latest = frame
         return cuts
+
+    def _review_poses(self, cuts: list[float]) -> list[float]:
+        """Confirm a proposed boundary against other observed poses in this range."""
+        pair = self._pending
+        if pair is None:
+            return cuts
+        before = self._pose or pair.before
+        current = pair.current
+        if before is not pair.before:
+            pair = _Pair(before, current, held=True)
+        previous = self._pose_change
+        if (not cuts and pair.score <= 2
+                and cv2.norm(before.rgb, current.rgb, cv2.NORM_L1) <= 1.5 * before.rgb.size):
+            self._holds += 1
+            if self._holds <= 2 and current.time - before.time <= .16:
+                self._pose = before
+                return []
+            # A long hold cannot establish motion for a much later jump.
+            published = [previous.current.time] if self._pose_cut else []
+            self._pose, self._pose_change, self._pose_cut = current, None, False
+            return published
+
+        # A verified flash at a real edit already carries the first observable
+        # boundary. It must retain its timestamp and must not confirm another pose.
+        flash_cut = bool(cuts and self._skip_next_boundary)
+        continuous = (previous is not None and (self._pose_cut or bool(cuts))
+                      and not flash_cut and _continuous_effect(previous, pair))
+        published = [previous.current.time] if self._pose_cut and not continuous else []
+        self._pose, self._pose_change, self._holds = current, pair, 0
+        self._pose_cut = False
+        if cuts and not continuous:
+            if not flash_cut and (pair.light is not None or pair.deformation is not None):
+                self._pose_cut = True
+            else:
+                published.extend(cuts)
+        return published
 
     def _decide(self, following: _Pair | None) -> list[float]:
         if self._skip_next_boundary:
@@ -296,4 +364,7 @@ class SceneBoundaryDetector:
         if self._finished:
             return []
         self._finished = True
-        return self._decide(None)
+        cuts = self._review_poses(self._decide(None))
+        if self._pose_cut:
+            cuts.append(self._pose_change.current.time)
+        return cuts

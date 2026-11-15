@@ -43,6 +43,9 @@ CASE_DESCRIPTIONS = {
     **DEFAULT_CASES,
     'one_frame_content_insert': 'A single textured shot between two identical shots, with entry and exit cuts.',
     'one_frame_montage': 'Five distinct one-frame shots between two sustained shots, with six hard cuts.',
+    'puppet_mesh': 'Three independently moving mesh pins deform one illustrated texture.',
+    'puppet_arm_on_twos': 'An illustrated arm bends at the shoulder, elbow and wrist, with each pose held twice.',
+    'light_sweep': 'A soft light band travels across one continuously visible illustration.',
 }
 
 
@@ -113,6 +116,47 @@ def _texture(width: int, height: int, seed: int) -> np.ndarray:
     return cv2.resize(small, (width, height), interpolation=cv2.INTER_NEAREST)
 
 
+def _arm(texture):
+    h, w = texture.shape[:2]
+    art = np.full_like(texture, (53, 48, 52))
+    sleeve = [(-.10, .07), (.18, -.06), (.36, .06), (.60, .64), (.58, .90), (.45, .97), (.25, .78)]
+    hand = [(.36, .60), (.48, .79), (.59, .78), (.80, .55), (.90, .50), (.99, .36),
+            (.99, .33), (.86, .38), (.99, .26), (.95, .22), (.82, .33), (.95, .18),
+            (.90, .16), (.77, .27), (.87, .11), (.83, .10), (.70, .22), (.65, .38), (.48, .54)]
+    sleeve, hand = [np.rint(np.array(p) * [w, h]).astype(np.int32) for p in (sleeve, hand)]
+    mask = np.zeros((h, w), np.uint8)
+    cv2.fillPoly(mask, [sleeve], 255)
+    y, x = np.indices((h, w))
+    stripes = ((x * .8 + y * .5) // 7) % 2 == 1
+    art[mask > 0] = (206, 149, 65)
+    art[(mask > 0) & stripes] = texture[(mask > 0) & stripes]
+    cv2.fillPoly(art, [hand], (131, 169, 242), lineType=cv2.LINE_AA)
+    cv2.polylines(art, [hand], True, (39, 23, 38), max(2, w // 72), cv2.LINE_AA)
+    return art
+
+
+def _puppet_pose(art, pose):
+    h, w = art.shape[:2]
+    y, x = np.mgrid[:h, :w].astype(np.float32)
+    dx, dy = np.zeros_like(x), np.zeros_like(y)
+    # The displacement around each pin decays gradually into the surrounding drawing.
+    for cx, cy, rx, ry, phase, amplitude in [(.20, .17, .20, .21, .3, .06),
+                                             (.47, .70, .18, .25, 1.3, .17),
+                                             (.76, .35, .21, .22, 3.6, .18)]:
+        weight = np.exp(-.5 * (((x / w - cx) / rx) ** 2 + ((y / h - cy) / ry) ** 2))
+        dx += w * amplitude * weight * np.sin(.42 * pose + phase)
+        dy += h * amplitude * weight * np.sin(.45 * pose + phase + .9)
+    return cv2.remap(art, x + dx, y + dy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+
+
+def _sweep(art, step):
+    h, w = art.shape[:2]
+    y, x = np.mgrid[:h, :w].astype(np.float32)
+    center = -.45 + .12 * step
+    band = 135 * np.exp(-.5 * ((x / w + .11 * y / h - center) / .17) ** 2)
+    return np.clip(art * .52 + band[..., None], 0, 255).astype(np.uint8)
+
+
 def generate_case(output_dir: Path, name: str, *, fps: int = 24, duration: float = 3,
                   width: int = 192, height: int = 128, seed: int = 173) -> dict[str, Any]:
     """Create deterministic pixels and encode them; cut times derive from frame PTS."""
@@ -132,6 +176,10 @@ def generate_case(output_dir: Path, name: str, *, fps: int = 24, duration: float
     path = output_dir / f'{name}.mp4'
     rng = np.random.default_rng(seed)
     base = _texture(width, height, seed)
+    if name == 'puppet_arm_on_twos':
+        base = _arm(base)
+    elif name == 'puppet_mesh':
+        base = (base > 128).astype(np.uint8) * 255
     other = _texture(width, height, seed + 1)
     world = _texture(width + count * 8, height, seed)
     expected = [frame_time] if name in {
@@ -180,6 +228,10 @@ def generate_case(output_dir: Path, name: str, *, fps: int = 24, duration: float
                 pixels = np.full_like(base, 255) if i == cut_frame else base
             elif name == 'exposure_ramp':
                 pixels = np.clip(base.astype(np.float32) * (.4 + .9 * i / (count - 1)), 0, 255).astype(np.uint8)
+            elif name in {'puppet_mesh', 'puppet_arm_on_twos'}:
+                pixels = _puppet_pose(base, i // 2 if name == 'puppet_arm_on_twos' else i)
+            elif name == 'light_sweep':
+                pixels = _sweep(base, i)
             else:
                 alpha = float(np.clip((i / (count - 1) - .25) / .5, 0, 1))
                 pixels = cv2.addWeighted(base, 1 - alpha, other, alpha, 0)
