@@ -365,12 +365,14 @@ function App() {
       const data = await api.importVideo(selected);
       if (data.status === "ok") {
         statusRevision.current++;
+        const savedShots=data.shot_count>0?await api.listShots():null;
+        const restored=savedShots?.video_source_id===data.video_source_id?savedShots:null;
         setVideo(data.video as VideoInfo);
-        setProjectId(null);
+        setProjectId(data.library_project_id??null);
         setAudio(undefined); setRhythmSummary(undefined); setVideoSource(data.video_source_id); setVideoPath(selected);
-        setShotList(null);
-        setSelectedShotId(null);
-        setStatus("imported");
+        setShotList(restored);
+        setSelectedShotId(restored?.shots[0]?shotKey(restored.shots[0]):null);
+        setStatus(data.analysis_status??"imported");
         setView("analysis");
       } else {
         throw new Error(JSON.stringify(data));

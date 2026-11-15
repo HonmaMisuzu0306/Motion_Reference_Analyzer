@@ -1,5 +1,6 @@
 import json
 import logging
+import sqlite3
 from dataclasses import asdict
 from functools import wraps
 from pathlib import Path
@@ -29,6 +30,7 @@ from db.paths import resolve_path, video_hash
 from ocr import ShotOCRAnalyzer, create_ocr_provider
 from ocr.pending_cache import PendingOCRCache
 from ocr.semantic import TypographyCache, TypographySemanticAnalyzer
+from projects.service import ContentMismatch, ProjectService
 from recipe.ae_recipe import generate_ae_recipe, has_global_totals, shot_for_display
 from recipe.ae_script import export_ae_script
 from recipe.difficulty import estimate_difficulty
@@ -144,6 +146,16 @@ def import_video(req: VideoImportRequest):
             assets_dir=str((OUTPUT_DIR / project_name).resolve()),
             analysis_status="imported",
         )
+        try:
+            library = _get_library()
+            saved_id = library.project_id_for_hash(digest)
+        except (OSError, sqlite3.Error) as exc:
+            project.library_warning = f"暂时无法读取参考库：{exc}"
+        else:
+            if saved_id is not None:
+                project = _open_saved_project(library, saved_id, imported=project)
+    except ContentMismatch as exc:
+        raise HTTPException(409, str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=f"视频文件不存在或已被移除: {video_path}") from exc
     except PermissionError as exc:
@@ -158,6 +170,9 @@ def import_video(req: VideoImportRequest):
         "status": "ok",
         "video": _project_state.video.model_dump(),
         "video_source_id": _video_source_id(project),
+        "library_project_id": project.library_project_id,
+        "shot_count": len(project.shots),
+        "analysis_status": project.analysis_status,
     }
 
 
@@ -979,68 +994,80 @@ def get_library_project(project_id: int):
         raise HTTPException(status_code=500, detail=f"Library error: {exc}") from exc
 
 
+def _open_saved_project(lib: ReferenceLibrary, project_id: int, imported: Project | None = None) -> Project:
+    project, shots = lib.load_project(project_id)
+    candidate = Project(
+        project_name=project.name,
+        display_name=project.display_name,
+        video_path=project.video_path,
+        source_hash=project.video_hash if project.video_hash and not project.video_hash.startswith('legacy:') else '',
+        assets_dir=str(resolve_path(project.assets_dir)) if project.assets_dir else None,
+        analysis_status=project.analysis_status,
+        analysis_message=project.analysis_message,
+        library_project_id=project.id,
+        audio=project.audio,
+        rhythm_summary=project.rhythm_summary,
+    )
+    if project.video_filename:
+        candidate.video = VideoInfo(
+            filename=project.video_filename,
+            duration=project.video_duration,
+            width=project.video_width,
+            height=project.video_height,
+            fps=project.video_fps,
+            codec=project.video_codec,
+            has_audio=project.video_has_audio,
+        )
+    if candidate.analysis_status=='processing':
+        candidate.analysis_status='completed_with_warnings'
+        candidate.analysis_message='上次分析已中断，可重新分析'
+    # Convert LibraryShot rows back to Pydantic Shot instances
+    candidate.shots = [
+        Shot(
+            shot_id=s.shot_id,
+            library_id=s.id,
+            time=TimeRange(start=s.start_time, end=s.end_time, duration=s.duration),
+            frames=s.frame_paths,
+            observations=s.observations,
+            motion=s.motion,
+            measured_motion=s.measured_motion,
+            motion_summary=s.motion_summary,
+            rhythm=s.rhythm,
+            typography=s.typography,
+            text_regions=s.text_regions,
+            typography_tracks=s.typography_tracks,
+            ae_hypothesis=s.ae_hypothesis,
+            ae_recipe=s.ae_recipe,
+            visual_effects=s.visual_effects,
+            analysis_error=s.analysis_error,
+            analysis_version=s.analysis_version,
+            pipeline_version=s.pipeline_version,
+            provider_versions=s.provider_versions,
+        )
+        for s in shots
+    ]
+    if imported is not None:
+        source = Path(imported.video_path)
+        if resolve_path(project.video_path) != source:
+            ProjectService(lib).relink(project_id, source)
+        elif source.is_file() and video_hash(source) != imported.source_hash:
+            raise ContentMismatch("源视频已改变，请重新导入")
+        candidate.video_path = imported.video_path
+        candidate.video = imported.video
+    from projects.session import SessionState, write_session
+    write_session(SessionState(project_id=project.id))
+    with lib._conn:
+        lib._conn.execute("UPDATE projects SET last_opened_at=datetime('now') WHERE id=?",(project.id,))
+    return candidate
+
+
 @router.post("/library/projects/{project_id}/load")
 @_exclusive_project_operation
 def load_project_into_memory(project_id: int):
     """Load a persisted project back into the in-memory working state."""
     global _project_state
     try:
-        lib = _get_library()
-        project, shots = lib.load_project(project_id)
-        _project_state = Project(
-            project_name=project.name,
-            display_name=project.display_name,
-            video_path=project.video_path,
-            source_hash=project.video_hash if project.video_hash and not project.video_hash.startswith('legacy:') else '',
-            assets_dir=str(resolve_path(project.assets_dir)) if project.assets_dir else None,
-            analysis_status=project.analysis_status,
-            analysis_message=project.analysis_message,
-            library_project_id=project.id,
-            audio=project.audio,
-            rhythm_summary=project.rhythm_summary,
-        )
-        if project.video_filename:
-            _project_state.video = VideoInfo(
-                filename=project.video_filename,
-                duration=project.video_duration,
-                width=project.video_width,
-                height=project.video_height,
-                fps=project.video_fps,
-                codec=project.video_codec,
-                has_audio=project.video_has_audio,
-            )
-        from projects.session import SessionState, write_session
-        write_session(SessionState(project_id=project.id))
-        with lib._conn:
-            lib._conn.execute("UPDATE projects SET last_opened_at=datetime('now') WHERE id=?",(project.id,))
-        if _project_state.analysis_status=='processing':
-            _project_state.analysis_status='completed_with_warnings'
-            _project_state.analysis_message='上次分析已中断，可重新分析'
-        # Convert LibraryShot rows back to Pydantic Shot instances
-        _project_state.shots = [
-            Shot(
-                shot_id=s.shot_id,
-                library_id=s.id,
-                time=TimeRange(start=s.start_time, end=s.end_time, duration=s.duration),
-                frames=s.frame_paths,
-                observations=s.observations,
-                motion=s.motion,
-                measured_motion=s.measured_motion,
-                motion_summary=s.motion_summary,
-                rhythm=s.rhythm,
-                typography=s.typography,
-                text_regions=s.text_regions,
-                typography_tracks=s.typography_tracks,
-                ae_hypothesis=s.ae_hypothesis,
-                ae_recipe=s.ae_recipe,
-                visual_effects=s.visual_effects,
-                analysis_error=s.analysis_error,
-                analysis_version=s.analysis_version,
-                pipeline_version=s.pipeline_version,
-                provider_versions=s.provider_versions,
-            )
-            for s in shots
-        ]
+        _project_state = _open_saved_project(_get_library(), project_id)
         return {"status": "ok", "shot_count": len(_project_state.shots)}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

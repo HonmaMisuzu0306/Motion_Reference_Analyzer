@@ -101,6 +101,10 @@ class ReferenceLibrary:
             raise ValueError(f"Project {project_id} not found")
         return project
 
+    def project_id_for_hash(self, digest: str) -> int | None:
+        row = self._conn.execute("SELECT id FROM projects WHERE video_hash=?", (digest,)).fetchone()
+        return row["id"] if row else None
+
     def list_projects(self) -> list[LibraryProject]:
         return self._projects.list_all()
 

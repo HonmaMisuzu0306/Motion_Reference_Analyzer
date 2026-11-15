@@ -6,6 +6,50 @@ from db import ReferenceLibrary
 from tests.test_audio import write_av_video
 
 
+def test_import_for_selection_reopens_the_saved_analysis_and_records(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from db.connection import get_db_path
+    from selection.store import SelectionStore
+
+    client = TestClient(app)
+    source = write_av_video(tmp_path / 'original.mp4', duration=1)
+    client.post('/api/v1/video/import', json={'path': str(source)}).raise_for_status()
+    client.post('/api/v1/video/analyze', json={'mode': 'basic'}).raise_for_status()
+    pid = client.post('/api/v1/project/save').json()['project_id']
+    library = ReferenceLibrary()
+    first = library.list_shots(pid)[0]
+    assert library.set_manual_tags_by_id(first.id, ['保留'])
+    manifest = Path(api._project_state.assets_dir, 'project.json')
+    original_manifest = manifest.read_bytes()
+    store = SelectionStore(get_db_path())
+    rid = store.create(pid, 'clip', api._project_state.source_hash, {'kind':'clip','start':0,'end':.9}, str(tmp_path/'selection'))
+    store.finish(rid, {}, {}, [])
+    moved = tmp_path / '同一份原片.mp4'
+    source.rename(moved)
+
+    imported = client.post('/api/v1/video/import', json={'path': str(moved)})
+    assert imported.is_success, imported.text
+    assert imported.json().get('library_project_id') == pid
+    assert imported.json()['shot_count'] == library.count_current_shots(pid) > 0
+    assert api._project_state.shots[0].library_id == first.id
+    assert manifest.read_bytes() == original_manifest
+    assert client.get(f'/api/v1/selection-analyses/{rid}').json()['source_available']
+    assert client.post('/api/v1/project/save').json()['project_id'] == pid
+    assert library.get_shot(first.id).manual_tags == ['保留']
+    assert library.count_current_shots(pid) > 0
+
+    with monkeypatch.context() as pending:
+        def offline():
+            raise OSError('catalog offline')
+        pending.setattr(api, '_get_library', offline)
+        unbound = client.post('/api/v1/video/import', json={'path': str(moved)}).json()
+        assert unbound['library_project_id'] is None
+    assert client.post('/api/v1/project/save').json()['project_id'] == pid
+    assert api._project_state.shots[0].library_id == first.id
+    assert library.get_shot(first.id).manual_tags == ['保留']
+
+
 def test_save_unanalysed_rename_reopen_relink_and_identity(tmp_path):
     client = TestClient(app)
     source = write_av_video(tmp_path / "source.mp4", duration=1)

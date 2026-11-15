@@ -50,12 +50,20 @@ def projects():
 @api._exclusive_project_operation
 def save():
     try:
-        pid = ProjectService(api._get_library()).save_current(api._project_state)
+        lib = api._get_library()
+        project = api._project_state
+        if project.library_project_id is None and project.analysis_status == "imported" and project.source_hash and not project.shots:
+            # The catalog may have been unavailable at import time.
+            existing = lib.project_id_for_hash(project.source_hash)
+            if existing is not None:
+                api._project_state = api._open_saved_project(lib, existing, imported=project)
+                return {"project_id": existing}
+        pid = ProjectService(lib).save_current(project)
         api._project_state.library_project_id = pid
         write_session(SessionState(project_id=pid))
         api._persist_project_state()
         return {"project_id": pid}
-    except SourceIdentityMismatch as exc:
+    except (ContentMismatch, SourceIdentityMismatch) as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
