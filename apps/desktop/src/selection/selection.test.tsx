@@ -2,17 +2,22 @@ import { useState, type ComponentProps } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { SelectionControls } from './SelectionControls';
+import { SelectionTimeline, type RangeTimelineProps } from './SelectionTimeline';
 import { rangeError } from './selection';
 import { api } from '../services/api';
 import { SelectionDetail } from './SelectionDetail';
 import type { SelectionRecord } from './selection';
 
-function ControlledSelection({initialRange = {start: 0, end: 5}, ...props}:
- Partial<Omit<ComponentProps<typeof SelectionControls>, 'range'|'onRangeChange'>> & {initialRange?: {start: number; end: number}}) {
+function ControlledSelection({initialRange = {start: 0, end: 5}, source='video', duration=20, scenes, playhead=0, busy=false,
+ onPickScene, onOpenRecord, records, onSeek, ...props}: Partial<Omit<ComponentProps<typeof SelectionControls>, 'range'|'onRangeChange'>>
+ & Pick<RangeTimelineProps, 'onPickScene'|'onOpenRecord'|'records'|'onSeek'> & {initialRange?: {start: number; end: number}}) {
  const [range, setRange] = useState(initialRange);
- return <SelectionControls duration={20} source="video" playhead={0} selected={null} busy={false}
+ const shared={duration,range,onRangeChange:setRange,scenes,playhead};
+ return <><SelectionControls {...shared} source={source} selected={null} busy={busy}
   ensureProject={async()=>1} captureTime={async()=>0} onSubmit={async()=>{}} onPlay={()=>{}}
-  {...props} range={range} onRangeChange={setRange}/>;
+  {...props}/>
+  <SelectionTimeline {...shared} disabled={busy||!source} onSeek={onSeek} onPickScene={onPickScene}
+   records={records} onOpenRecord={onOpenRecord}/></>;
 }
 
 const scenes = [
@@ -21,7 +26,7 @@ const scenes = [
 ];
 
 function timelinePointer() {
- const track = screen.getByRole('group', {name:'选区时间轴'});
+ const track = screen.getByRole('group', {name:'镜头时间轴'});
  vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 0, 600, 24));
  Object.defineProperty(track, 'setPointerCapture', {value:vi.fn()});
  return (type: string, x: number) => {
@@ -155,7 +160,7 @@ describe('局部分析选择', () => {
  });
  it('键盘可依次选择镜头并扩展到相邻镜头',()=>{
   render(<ControlledSelection duration={6} scenes={scenes} initialRange={{start:2,end:2.25}}/>);
-  const track=screen.getByRole('group',{name:'选区时间轴'});
+  const track=screen.getByRole('group',{name:'镜头时间轴'});
   fireEvent.keyDown(track,{key:'ArrowRight'});
   expect(selectedRange()).toEqual([2.25,2.5]);
   fireEvent.keyDown(track,{key:'ArrowLeft',shiftKey:true});

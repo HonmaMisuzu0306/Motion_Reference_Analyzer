@@ -67,7 +67,6 @@
 
 /* Timeline */
 .timeline-panel{height:var(--timeline-height);flex:none;overflow:auto}
-.timeline-panel .rhythm-panel{padding:10px 14px;margin:0;border:0;border-radius:0;background:transparent;box-shadow:none;flex-shrink:0}
-.timeline-panel .rhythm-note{display:none}
+.timeline-panel .rhythm-panel{padding:6px 10px;margin:0;border:0;border-radius:0;background:transparent;box-shadow:none;flex-shrink:0}
 
 @media(max-width:1100px){.workbench-main{grid-template-columns:minmax(150px,200px) 6px minmax(220px,1fr) 6px minmax(220px,290px)}}

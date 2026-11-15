@@ -4,6 +4,7 @@ import { RhythmPanel } from '../components/RhythmPanel';
 import { DEFAULT_LAYOUT,loadLayout,saveLayout } from './layout';
 import { PreviewPanel, type PlayRange, type PreviewHandle } from './PreviewPanel';
 import { SelectionControls } from '../selection/SelectionControls';
+import { SelectionTimeline } from '../selection/SelectionTimeline';
 import { SelectionRecords, type useSelectionRecords } from '../selection/SelectionRecords';
 import { SelectionDetail } from '../selection/SelectionDetail';
 import type { SelectionRequest, SelectionRecord } from '../selection/selection';
@@ -30,16 +31,18 @@ export function Workbench({video,source,shots,selected,audio,summary,busy,onSele
   }).catch(err=>{if(current)setScanError(`分镜未完成，可继续手动选段。 ${String(err)}`)});
   return ()=>{current=false};
  },[source,needsIndex,attempt]);
- const scenes=useMemo(()=>shots.length?shots.map(shot=>({shot_id:shot.shot_id,...shot.time})):index,[shots,index]);
+ const scenes=useMemo(()=>shots.length?shots.map(shot=>({shot_id:shot.shot_id,...shot.time,beat_sync:shot.rhythm?.beat_sync})):index,[shots,index]);
  const duration=needsIndex&&index.length?index[index.length-1].end:video?.duration??0;
  useEffect(()=>{saveLayout(localStorage,layout)},[layout]);
- useEffect(()=>{setSeek(s=>({time:selected?.time.start??0,sequence:s.sequence+1}))},[source,selected?.library_id,selected?.shot_id]);
+ useEffect(()=>{
+  const time=selected?.time.start??0;
+  setPlayhead(time);setPlayRange(null);setSeek(s=>({time,sequence:s.sequence+1}));
+ },[source,selected?.library_id,selected?.shot_id]);
  const changeRange=(value:{start:number;end:number})=>{setRange(value);setPlayRange(null)};
  const pick=(scene:BrowseScene,shot?:Shot)=>{
   changeRange({start:scene.start,end:scene.end});selections.clear();seekPreview(scene.start);
   if(shot){setPreview(null);onSelect(shot)}else{setPreview(scene)}
  };
- const select=(shot:Shot)=>pick({shot_id:shot.shot_id,...shot.time},shot);
  const openRecord=async(id:string)=>{
   const marker=selections.markers.find(item=>item.id===id);
   const record=await selections.choose(id);
@@ -54,7 +57,7 @@ export function Workbench({video,source,shots,selected,audio,summary,busy,onSele
   if(request.kind==='frame'){const position=await api.framePosition(pid,request.frame.requested_time,request.frame.pts);request={kind:'frame',frame:position.frame,preview_token:position.preview_token}}
   await onSelectionSubmit(request);
  };
- const seekPreview=(time:number)=>{setPlayRange(null);setSeek(s=>({time,sequence:s.sequence+1}))};
+ const seekPreview=(time:number)=>{setPlayRange(null);setPlayhead(time);setSeek(s=>({time,sequence:s.sequence+1}))};
  const seekRecord=async(time:number)=>{if(!selections.selected)return;await api.verifySelectionSource(selections.selected.id);seekPreview(time)};
  const playRecord=async(start:number,end:number)=>{if(!selections.selected)return;await api.verifySelectionSource(selections.selected.id);play(start,end)};
  function splitter(key:'leftWidth'|'rightWidth'|'timelineHeight',sign:number){return {onPointerDown:(e:React.PointerEvent)=>{e.currentTarget.setPointerCapture(e.pointerId);const origin=key==='timelineHeight'?e.clientY:e.clientX;const initial=layout[key];const move=(event:PointerEvent)=>setLayout(prev=>({...prev,[key]:Math.max(key==='timelineHeight'?120:key==='rightWidth'?240:160,Math.min(key==='timelineHeight'?420:key==='rightWidth'?600:480,initial+sign*((key==='timelineHeight'?event.clientY:event.clientX)-origin)))}));const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up)};window.addEventListener('pointermove',move);window.addEventListener('pointerup',up)},onKeyDown:(e:React.KeyboardEvent)=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();setLayout(prev=>({...prev,[key]:Math.max(key==='timelineHeight'?120:key==='rightWidth'?240:160,Math.min(key==='timelineHeight'?420:key==='rightWidth'?600:480,prev[key]+sign*(e.key==='ArrowLeft'||e.key==='ArrowUp'?-10:10)))}))}}}}
@@ -67,8 +70,7 @@ export function Workbench({video,source,shots,selected,audio,summary,busy,onSele
   <button className="sm ghost" onClick={()=>setLayout({...DEFAULT_LAYOUT})}><Icon name="reset" size={14}/>恢复布局</button>
  </div>
  {video&&<SelectionControls duration={duration} source={source} playhead={playhead} selected={selected??(preview?{time:preview}:null)}
-   range={range} onRangeChange={changeRange} scenes={scenes} records={selections.markers} onOpenRecord={openRecord} onSeek={seekPreview}
-   onPickScene={item=>{const i=scenes.findIndex(s=>s.shot_id===item.shot_id&&s.start===item.start&&s.end===item.end);if(i>=0)pick(scenes[i],shots[i])}}
+   range={range} onRangeChange={changeRange} scenes={scenes}
    busy={busy} ensureProject={ensureProject} captureTime={()=>player.current?.captureTime()??Promise.resolve(playhead)} onSubmit={onSelectionSubmit} onPlay={play}/>}
  <div className="workbench-main"><aside aria-label="镜头浏览" className={`panel shot-browser ${layout.leftCollapsed?'collapsed':''}`}>
   <h2><Icon name={showRecords?'frame':'film'} size={14}/><span className="panel-title">{showRecords?'局部记录':'镜头'}</span> <small>{showRecords?selections.total:scenes.length}</small></h2>
@@ -86,6 +88,11 @@ export function Workbench({video,source,shots,selected,audio,summary,busy,onSele
      <p className="muted">{preview.start.toFixed(3)} — {preview.end.toFixed(3)} 秒 · 待分析</p></section>
    :<>{selected&&<RegionTracker shotId={selected.shot_id} libraryId={selected.library_id} source={source} start={selected.time.start} end={selected.time.end} playhead={playhead}/>}{detail(seekPreview)}</>}</div>}</aside></div>
  <div role="separator" aria-label="调整时间轴高度" tabIndex={0} className="splitter horizontal" {...splitter('timelineHeight',-1)}/>
- <section className="panel timeline-panel">{video?<RhythmPanel audio={audio} summary={summary} shots={shots} selected={selected} duration={duration} source={source} busy={busy} onAnalyze={onAnalyze} onSelect={select} hidePlayer externalPlayhead={playhead}
-   browseScenes={shots.length?undefined:index} pickedScene={preview} onPickScene={pick}/>:<div className="empty-state"><Icon name="wave" size={26}/><p><strong>镜头与音频时间轴</strong><br/>导入视频后可浏览和选段</p></div>}</section></div>
+ <section className="panel timeline-panel" aria-label="工作台时间轴">{video?<RhythmPanel audio={audio} summary={summary} busy={busy} onAnalyze={onAnalyze}>
+   <SelectionTimeline key={source} duration={duration} fps={video.fps} audio={audio} range={range} scenes={scenes} records={selections.markers}
+     selectedScene={selected?.time??preview}
+     playhead={playhead} seekRequest={seek} disabled={busy||!source} onSeek={source?seekPreview:undefined}
+     onRangeChange={changeRange} onOpenRecord={openRecord}
+     onPickScene={item=>{const i=scenes.findIndex(scene=>scene===item);if(i>=0)pick(scenes[i],shots[i])}}/>
+ </RhythmPanel>:<div className="empty-state"><Icon name="wave" size={26}/><p><strong>镜头与音频时间轴</strong><br/>导入视频后可浏览和选段</p></div>}</section></div>
 }

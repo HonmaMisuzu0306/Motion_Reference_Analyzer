@@ -61,9 +61,37 @@ it('旧记录的源视频失效时仍可打开详情，并保留当前选区',as
   const marker={id:'saved',kind:'clip' as const,start:7,end:8};
   const choose=vi.fn().mockResolvedValue({source_available:false});
   render(<Workbench {...work} selections={{...work.selections,markers:[marker],choose}}/>);
-  await screen.findByRole('button',{name:/选择分镜 shot_002/});
+  await within(screen.getByRole('complementary',{name:'镜头浏览'})).findByRole('button',{name:/shot_002/});
   await act(async()=>fireEvent.click(screen.getByRole('button',{name:/打开片段记录/})));
   expect(choose).toHaveBeenCalledWith(marker.id);
   expect((screen.getByLabelText('入点（秒）') as HTMLInputElement).value).toBe('0');
   expect((screen.getByLabelText('出点（秒）') as HTMLInputElement).value).toBe('5');
+});
+
+it('底部同一条时间轴展示镜头、选区和音频，拖播放头时原片移动且选区保持',async()=>{
+  vi.mocked(api.sceneIndex).mockResolvedValueOnce({video_source_id:'source-A',scenes:cuts});
+  const work=props();
+  const view=render(<Workbench {...work} audio={{status:'ok',message:'',tempo_bpm:120,beat_times:[3,6],onset_times:[3],
+    beat_regularity:1,waveform:[{time:3,rms:.8}],duration:12,cache_hit:false}}/>);
+  const track=screen.getByRole('region',{name:'工作台时间轴'});
+  const ruler=within(track).getByRole('group',{name:'时间刻度'});
+  expect(within(track).getByRole('group',{name:'选区时间轴'})).toBeTruthy();
+  expect(within(screen.getByRole('region',{name:'单帧与片段选择'})).queryByRole('group',{name:'选区时间轴'})).toBeNull();
+  const video=view.container.querySelector('video')!;
+  Object.defineProperty(video,'readyState',{configurable:true,value:4});
+  const pause=vi.spyOn(video,'pause').mockImplementation(()=>{});
+  vi.spyOn(ruler,'getBoundingClientRect').mockReturnValue({left:0,width:600} as DOMRect);
+  const pointer=(type:string,clientX:number)=>{
+    const event=new MouseEvent(type,{bubbles:true,button:0,clientX});
+    Object.defineProperty(event,'pointerId',{value:1});
+    fireEvent(ruler,event);
+  };
+  pointer('pointerdown',150);
+  pointer('pointermove',300);
+  await waitFor(()=>expect(video.currentTime).toBeCloseTo(6));
+  pointer('pointerup',450);
+  await waitFor(()=>expect(video.currentTime).toBeCloseTo(9));
+  expect((screen.getByLabelText('出点（秒）') as HTMLInputElement).value).toBe('5');
+  expect(work.onSelectionSubmit).not.toHaveBeenCalled();
+  pause.mockRestore();
 });

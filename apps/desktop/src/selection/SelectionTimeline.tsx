@@ -1,159 +1,327 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import type { BrowseScene, SelectionMarker } from '../services/api';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import type { AudioAnalysis, SelectionMarker } from '../services/api';
+import type { SeekRequest } from '../workbench/PreviewPanel';
+import { AudioStrip, clockTime, RecordLanes, RulerTicks, SceneStrip, type TimelineScene } from './TimelineTracks';
+import './timeline.css';
 
-type TimeRange = Pick<BrowseScene, 'start'|'end'>;
-type TimelineScene = Pick<BrowseScene, 'shot_id'|'start'|'end'>;
-
+type TimeRange = { start: number; end: number };
 export interface RangeTimelineProps {
- duration: number;
- range: TimeRange;
- scenes?: ReadonlyArray<TimelineScene>;
- records?: ReadonlyArray<SelectionMarker>;
- onRangeChange: (range: TimeRange) => void;
- onPickScene?: (scene: TimelineScene) => void;
- onSeek?: (time: number) => void;
- onOpenRecord?: (id: string) => void;
+  duration: number;
+  range: TimeRange;
+  scenes?: readonly TimelineScene[];
+  records?: readonly SelectionMarker[];
+  onRangeChange: (range: TimeRange) => void;
+  onPickScene?: (scene: TimelineScene) => void;
+  onSeek?: (time: number) => void;
+  onOpenRecord?: (id: string) => void;
+}
+
+type View = { start: number; span: number };
+type Gesture = 'scrub' | 'scene' | 'range' | 'start' | 'end' | 'move' | 'pan' | 'overview';
+interface Drag {
+  kind: Gesture;
+  id: number;
+  rect: DOMRect;
+  x: number;
+  time: number;
+  view: View;
+  range: TimeRange;
+  lastSeek?: number;
 }
 
 const noScenes: readonly TimelineScene[] = [];
 const noRecords: readonly SelectionMarker[] = [];
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+const seconds = (value: number) => Number(value.toFixed(6));
+const fractionAt = (x: number, rect: DOMRect) => clamp((x - rect.left) / rect.width, 0, 1);
 
-function RecordLanes({records, start, end, onOpen}: {
- records: readonly SelectionMarker[]; start: number; end: number; onOpen?: (id: string) => void;
-}) {
- const canOpen=Boolean(onOpen);
- const lanes=useMemo(()=>{
-  const occupied: number[] = [];
-  const buttons=records.filter(record=>record.kind==='frame'
-   ? record.start>=start && record.start<=end
-   : record.start<end && record.end>start
-  ).sort((a,b)=>a.start-b.start).map(record=>{
-   const x = (Math.max(start,record.start)-start)/(end-start)*100;
-   const span = record.kind==='frame' ? 0 : (Math.min(end,record.end)-Math.max(start,record.start))/(end-start)*100;
-   // Keep even a one-frame result clickable, and give overlapping targets separate rows.
-   const width = Math.max(2, span), left = Math.min(x, 100-width);
-   let row = occupied.findIndex(right=>right<=left);
-   if(row<0) row=occupied.length;
-   occupied[row]=left+width;
-   const time=record.kind==='frame' ? record.start.toFixed(3) : `${record.start.toFixed(3)} – ${record.end.toFixed(3)}`;
-   const label=`打开${record.kind==='frame'?'单帧':'片段'}记录，${time} 秒`;
-   return <button type="button" key={record.id} value={record.id} className={`selection-marker ${record.kind}`}
-    aria-label={label} title={label} disabled={!canOpen}
-    style={{left:`${left}%`,width:`${width}%`,top:row*20}}>
-    <span style={{left:`${(x-left)/width*100}%`,width:record.kind==='clip'?`${span/width*100}%`:undefined}}/>
-   </button>;
-  });
-  return buttons.length?<div style={{height:occupied.length*20}}>{buttons}</div>:null;
- },[records,start,end,canOpen]);
- if(!lanes) return null;
- return <div className="selection-record-lanes" role="group" aria-label="已分析记录时间轴" onClick={event=>{
-  const button=event.target instanceof Element && event.target.closest('button');
-  if(button) onOpen?.(button.value);
- }}>
-  {lanes}
- </div>;
+function reveal(view: View | null, time: number, duration: number) {
+  if (!view || view.span >= duration || (time >= view.start && time <= view.start + view.span)) return view;
+  return {...view, start: clamp(Math.floor(time / view.span) * view.span, 0, duration - view.span)};
 }
 
-export function SelectionTimeline({duration, range, scenes=noScenes, records=noRecords, playhead, disabled,
- onRangeChange, onPickScene, onSeek, onOpenRecord}: RangeTimelineProps & {playhead: number; disabled: boolean}) {
- const helpId=useId();
- const [zoom,setZoom]=useState<TimeRange|null>(null),[draft,setDraft]=useState<TimeRange|null>(null);
- const drag=useRef<{id: number; x: number; time: number}|null>(null);
- const viewStart=zoom?.start??0, viewEnd=zoom?.end??duration, viewLength=viewEnd-viewStart;
- const rangeLength=range.end-range.start, zoomLength=Math.min(duration,Math.max(2,rangeLength*2));
- const validBounds=range.start>=0 && rangeLength>0 && range.end<=duration;
- const cutPath=useMemo(()=>scenes.filter(s=>s.start>viewStart && s.start<viewEnd)
-  .map(s=>`M${s.start-viewStart} 0v1`).join(' '),[scenes,viewStart,viewEnd]);
- const shown=draft??range, shownStart=Math.max(shown.start,viewStart),shownEnd=Math.min(shown.end,viewEnd);
-
- useEffect(()=>{
-  if(zoom && (range.start<zoom.start || range.end>zoom.end)) setZoom(null);
- },[range.start,range.end,zoom]);
- useEffect(()=>{
-  if(disabled){drag.current=null;setDraft(null);}
- },[disabled]);
-
- function zoomSelection() {
-  if(zoom){setZoom(null);return;}
-  const start=Math.max(0,Math.min(duration-zoomLength,(range.start+range.end-zoomLength)/2));
-  setZoom({start,end:start+zoomLength});
- }
- function sceneAt(time: number) {
-  return scenes.find(s=>s.start<=time && (time<s.end || (time===duration && time===s.end)));
- }
- function selectRange(next: TimeRange) {
-  onRangeChange({start:next.start,end:next.end});onSeek?.(next.start);
- }
- function pickScene(scene: TimelineScene) {
-  if(onPickScene) onPickScene(scene);
-  else selectRange(scene);
- }
- function pointerTime(event: PointerEvent<HTMLDivElement>) {
-  const rect=event.currentTarget.getBoundingClientRect();
-  if(!rect.width || !(viewLength>0)) return null;
-  const fraction=Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width));
-  return viewStart+fraction*viewLength;
- }
- function pointerDown(event: PointerEvent<HTMLDivElement>) {
-  if(disabled || drag.current || event.button!==0) return;
-  const time=pointerTime(event);
-  if(time===null) return;
-  event.currentTarget.setPointerCapture(event.pointerId);
-  drag.current={id:event.pointerId,x:event.clientX,time};
- }
- function pointerRange(from: number, to: number, pixels: number): TimeRange|null {
-  if(from===to || (pixels<2 && sceneAt(from)===sceneAt(to))) return null;
-  const start=Math.min(from,to),end=Math.max(from,to);
-  const first=sceneAt(start),last=scenes.find(s=>s.start<end && s.end>=end);
-  if(first && last && first!==last) return {start:first.start,end:last.end};
-  return {start:Number(start.toFixed(6)),end:Number(end.toFixed(6))};
- }
- function handlePointer(event: PointerEvent<HTMLDivElement>, finish: boolean) {
-  const origin=drag.current;
-  if(!origin || origin.id!==event.pointerId) return;
-  const time=pointerTime(event);
-  if(time===null || disabled){cancelDrag(event);return;}
-  const next=pointerRange(origin.time,time,Math.abs(origin.x-event.clientX));
-  if(!finish){setDraft(next);return;}
-  cancelDrag(event);
-  if(next){selectRange(next);return;}
-  const scene=sceneAt(time);
-  if(scene) pickScene(scene);
-  else onSeek?.(time);
- }
- function cancelDrag(event: PointerEvent<HTMLDivElement>) {
-  if(drag.current?.id===event.pointerId){drag.current=null;setDraft(null);}
- }
- function moveByShot(event: KeyboardEvent<HTMLDivElement>) {
-  if(disabled || !scenes.length || !['ArrowLeft','ArrowRight'].includes(event.key)) return;
-  event.preventDefault();
-  let scene: TimelineScene;
-  if(event.key==='ArrowRight'){
-   scene=scenes.find(s=>!validBounds || s.end>range.end)??scenes[scenes.length-1];
-  }else{
-   const index=scenes.findIndex(s=>s.start>=range.start);
-   scene=scenes[index===-1?scenes.length-1:Math.max(0,index-1)];
+function keyboardTime(event: KeyboardEvent, time: number, step: number, min: number, max: number) {
+  const delta = step * (event.shiftKey ? 10 : 1);
+  let next;
+  switch (event.key) {
+    case 'Home': next = min; break;
+    case 'End': next = max; break;
+    case 'ArrowLeft': case 'ArrowDown': next = time - delta; break;
+    case 'ArrowRight': case 'ArrowUp': next = time + delta; break;
+    default: return null;
   }
-  if(event.shiftKey && validBounds) selectRange({start:Math.min(range.start,scene.start),end:Math.max(range.end,scene.end)});
-  else pickScene(scene);
- }
- return <div className="selection-timeline">
-  <div className="selection-scale">
-   <span className="mono">{viewStart.toFixed(3)} – {viewEnd.toFixed(3)} 秒</span>
-   <span id={helpId}>{scenes.length?'点击选镜头，拖动选区 · 方向键选镜头，Shift 扩选':'拖动选区'}{records.length?' · 点击结果标记回看':''}</span>
-   <button type="button" className="ghost sm" disabled={!zoom && (disabled || !validBounds || zoomLength>=duration)}
-    onClick={zoomSelection}>{zoom?'显示全片':'放大选区'}</button>
-  </div>
-  <div className="selection-range" role="group" aria-label="选区时间轴" aria-describedby={helpId}
-   aria-disabled={disabled} tabIndex={!disabled && scenes.length?0:undefined}
-   onKeyDown={moveByShot} onPointerDown={pointerDown} onPointerMove={e=>handlePointer(e,false)}
-   onPointerUp={e=>handlePointer(e,true)} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag}>
-   {viewLength>0 && <>
-    {shownEnd>shownStart && <span className="selection-highlight" style={{left:`${(shownStart-viewStart)/viewLength*100}%`,width:`${(shownEnd-shownStart)/viewLength*100}%`}}/>}
-    <svg aria-hidden="true" viewBox={`0 0 ${viewLength} 1`} preserveAspectRatio="none"><path d={cutPath} vectorEffect="non-scaling-stroke"/></svg>
-    {playhead>=viewStart && playhead<=viewEnd && <i className="selection-playhead" style={{left:`${(playhead-viewStart)/viewLength*100}%`}}/>}
-   </>}
-  </div>
-  {viewLength>0 && <RecordLanes records={records} start={viewStart} end={viewEnd} onOpen={onOpenRecord}/>}
- </div>;
+  event.preventDefault();
+  return clamp(seconds(next), min, max);
+}
+
+export function SelectionTimeline({duration, range, scenes = noScenes, records = noRecords, playhead, fps,
+  seekRequest, selectedScene, audio, disabled, onRangeChange, onPickScene, onSeek, onOpenRecord}: RangeTimelineProps & {
+  playhead: number; fps?: number; seekRequest?: SeekRequest; selectedScene?: TimeRange | null; audio?: AudioAnalysis; disabled: boolean;
+}) {
+  const root = useRef<HTMLDivElement>(null), ruler = useRef<HTMLDivElement>(null);
+  const drag = useRef<Drag | null>(null), followPlayback = useRef(true);
+  const helpId = useId();
+  const [view, setView] = useState<View | null>(null);
+  const [width, setWidth] = useState(800);
+  const [draft, setDraft] = useState<TimeRange | null>(null), [scrub, setScrub] = useState<number | null>(null);
+  const span = Math.min(duration, view?.span ?? duration);
+  const start = clamp(view?.start ?? 0, 0, duration - span), end = start + span;
+  const frame = fps && Number.isFinite(fps) && fps > 0 ? 1 / fps : 1 / 30;
+  const minSpan = Math.min(duration, frame * 2);
+  const shown = draft ?? range, head = scrub ?? playhead;
+  const valid = range.start >= 0 && range.end <= duration && range.start < range.end;
+  const inView = (time: number) => time >= start && time <= end && span > 0;
+  const percent = (time: number) => span > 0 ? clamp((time - start) / span * 100, 0, 100) : 0;
+  const rangeVisible = shown.end > shown.start && shown.start < end && shown.end > start;
+
+  useEffect(() => {
+    const element = ruler.current;
+    if (!element) return;
+    function measure() {
+      const measured = element!.getBoundingClientRect().width;
+      if (measured > 0) setWidth(Math.round(measured));
+    }
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (followPlayback.current && !drag.current) setView(current => reveal(current, playhead, duration));
+  }, [playhead, duration]);
+  useEffect(() => {
+    if (!seekRequest) return;
+    followPlayback.current = true;
+    setView(current => reveal(current, seekRequest.time, duration));
+  }, [seekRequest?.sequence, seekRequest?.time, duration]);
+  useEffect(() => {
+    if (disabled && drag.current && ['scene', 'range', 'start', 'end', 'move'].includes(drag.current.kind)) {
+      drag.current = null;
+      setDraft(null);
+    }
+  }, [disabled]);
+
+  function positionView(left: number, length: number, follow: boolean) {
+    followPlayback.current = follow;
+    setView(length >= duration ? null : {start: clamp(left, 0, duration - length), span: length});
+  }
+  function zoom(factor: number, at: number) {
+    const length = clamp(span * factor, minSpan, duration);
+    const left = clamp(at - (span ? (at - start) / span : .5) * length, 0, duration - length);
+    positionView(left, length, playhead >= left && playhead <= left + length);
+  }
+  function zoomSelection() {
+    const length = clamp((range.end - range.start) * 1.25, minSpan, duration);
+    const left = clamp((range.start + range.end - length) / 2, 0, duration - length);
+    positionView(left, length, playhead >= left && playhead <= left + length);
+  }
+  useEffect(() => {
+    const element = root.current;
+    function wheel(event: WheelEvent) {
+      const lane = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-time-lane]') : null;
+      if (!lane || !span || drag.current) return;
+      const rect = lane.getBoundingClientRect();
+      if (!rect.width) return;
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.width : 1;
+      if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+        positionView(start + (event.deltaX || event.deltaY) * unit / rect.width * span, span, false);
+      } else {
+        const fraction = fractionAt(event.clientX, rect);
+        const anchor = lane.dataset.timeLane === 'overview' ? clamp(fraction * duration, start, end) : start + fraction * span;
+        zoom(2 ** clamp(event.deltaY * unit / 240, -3, 3), anchor);
+      }
+    }
+    element?.addEventListener('wheel', wheel, {passive: false});
+    return () => element?.removeEventListener('wheel', wheel);
+  }, [start, span, duration, minSpan, playhead]);
+
+  const sceneAt = (time: number) => scenes.find(scene => scene.start <= time &&
+    (time < scene.end || (time === duration && time === scene.end)));
+  function selectRange(next: TimeRange) {
+    onRangeChange({start: next.start, end: next.end});
+    onSeek?.(next.start);
+  }
+  function pickScene(scene: TimelineScene) {
+    if (onPickScene) onPickScene(scene);
+    else selectRange(scene);
+  }
+  function sceneKeys(event: KeyboardEvent) {
+    if (disabled || !scenes.length || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    let scene;
+    if (event.key === 'ArrowRight') {
+      scene = scenes.find(item => !valid || item.end > range.end) ?? scenes[scenes.length - 1];
+    } else {
+      const index = scenes.findIndex(item => item.start >= range.start);
+      scene = scenes[index < 0 ? scenes.length - 1 : Math.max(0, index - 1)];
+    }
+    if (event.shiftKey && valid) selectRange({start: Math.min(range.start, scene.start), end: Math.max(range.end, scene.end)});
+    else pickScene(scene);
+  }
+  function draggedRange(origin: Drag, time: number, pixels: number): TimeRange | null {
+    const from = Math.min(origin.time, time), to = Math.max(origin.time, time);
+    if (from === to) return null;
+    if (origin.kind === 'scene') {
+      const first = sceneAt(from), last = scenes.find(scene => scene.start < to && scene.end >= to);
+      if (first && last && first !== last) return {start: first.start, end: last.end};
+    }
+    return pixels >= 2 ? {start: from, end: to} : null;
+  }
+  function editRange(kind: 'start' | 'end' | 'move', original: TimeRange, time: number): TimeRange {
+    if (kind === 'start') return {...original, start: clamp(time, 0, Math.max(0, original.end - frame))};
+    if (kind === 'end') return {...original, end: clamp(time, Math.min(duration, original.start + frame), duration)};
+    const length = original.end - original.start;
+    const left = clamp(time, 0, duration - length);
+    return {start: left, end: Math.min(duration, seconds(left + length))};
+  }
+  function rangeKeys(event: KeyboardEvent, kind: 'start' | 'end' | 'move') {
+    if (disabled || !valid) return;
+    const time = keyboardTime(event, kind === 'end' ? range.end : range.start, frame, 0, duration);
+    if (time !== null) onRangeChange(editRange(kind, range, time));
+  }
+
+  function cancel() {
+    drag.current = null;
+    setDraft(null);
+    setScrub(null);
+  }
+  function updateDrag(event: PointerEvent, finish: boolean) {
+    const origin = drag.current;
+    if (!origin || origin.id !== event.pointerId) return;
+    const fraction = fractionAt(event.clientX, origin.rect);
+    const time = clamp(seconds(origin.view.start + fraction * origin.view.span), 0, duration);
+    switch (origin.kind) {
+      case 'scrub':
+        setScrub(time);
+        if (origin.lastSeek !== time) { origin.lastSeek = time; onSeek?.(time); }
+        break;
+      case 'pan':
+        positionView(origin.view.start - (event.clientX - origin.x) / origin.rect.width * origin.view.span, origin.view.span, false);
+        break;
+      case 'overview':
+        positionView(fraction * duration - origin.time, origin.view.span, false);
+        break;
+      case 'start': case 'end': case 'move': {
+        const delta = (event.clientX - origin.x) / origin.rect.width * origin.view.span;
+        if (delta === 0) { setDraft(null); break; }
+        const edge = origin.kind === 'end' ? origin.range.end : origin.range.start;
+        const next = editRange(origin.kind, origin.range, seconds(edge + delta));
+        if (finish) onRangeChange(next);
+        else setDraft(next);
+        break;
+      }
+      case 'scene': case 'range': {
+        const next = draggedRange(origin, time, Math.abs(event.clientX - origin.x));
+        if (!finish) setDraft(next);
+        else if (next) selectRange(next);
+        else {
+          const scene = origin.kind === 'scene' ? sceneAt(time) : undefined;
+          if (scene) pickScene(scene);
+          else onSeek?.(time);
+        }
+        break;
+      }
+    }
+    if (finish) cancel();
+  }
+  function pointerDown(event: PointerEvent) {
+    if (drag.current || span <= 0 || (event.button !== 0 && event.button !== 1) || !(event.target instanceof Element)) return;
+    const lane = event.target.closest<HTMLElement>('[data-time-lane]');
+    if (!lane) return;
+    const control = event.target.closest<HTMLElement>('[data-drag]');
+    const kind = event.button === 1 ? 'pan' : (control?.dataset.drag ?? lane.dataset.timeLane) as Gesture;
+    if ((kind === 'scrub' && !onSeek) || (disabled && !['pan', 'overview', 'scrub'].includes(kind))) return;
+    const rect = lane.getBoundingClientRect();
+    if (!rect.width) return;
+    event.preventDefault();
+    if (event.button === 0) (control ?? lane).focus({preventScroll: true});
+    const fraction = fractionAt(event.clientX, rect);
+    let time = clamp(seconds(start + fraction * span), 0, duration);
+    if (kind === 'overview') {
+      const grab = fraction * duration - start;
+      time = grab >= 0 && grab <= span ? grab : span / 2;
+    }
+    drag.current = {kind, id: event.pointerId, rect, x: event.clientX, time, view: {start, span}, range};
+    lane.setPointerCapture?.(event.pointerId);
+    if (kind === 'scrub' || kind === 'overview') updateDrag(event, false);
+  }
+  const endDrag = (event: PointerEvent) => { if (drag.current?.id === event.pointerId) cancel(); };
+  const zoomAnchor = inView(head) ? head : start + span / 2;
+  return <div className="selection-timeline" ref={root} role="group" aria-label="选区时间轴"
+    onPointerDown={pointerDown} onPointerMove={event => updateDrag(event, false)} onPointerUp={event => updateDrag(event, true)}
+    onPointerCancel={endDrag} onLostPointerCapture={endDrag}>
+    <div className="timeline-toolbar">
+      <span className="timeline-time tc" title="源视频播放头时间">{clockTime(head)}</span>
+      <span className="timeline-window mono" title="当前显示的源视频时间段">{clockTime(start)} – {clockTime(end)}</span>
+      <span className="timeline-help" id={helpId}>滚轮缩放 · 中键平移 · 镜头轨拖选</span>
+      <div className="timeline-zoom">
+        <button type="button" aria-label="缩小时间轴" title="缩小时间轴" disabled={span >= duration} onClick={() => zoom(2, zoomAnchor)}>−</button>
+        <button type="button" aria-label="放大时间轴" title="放大时间轴" disabled={span <= minSpan} onClick={() => zoom(.5, zoomAnchor)}>＋</button>
+        <button type="button" disabled={!valid} onClick={zoomSelection}>放大选区</button>
+        <button type="button" disabled={span >= duration} onClick={() => positionView(0, duration, true)}>显示全片</button>
+      </div>
+    </div>
+    <div className="timeline-tracks">
+      <div className="timeline-row"><span className="timeline-label">源时间</span>
+        <div className="timeline-ruler" data-time-lane="scrub" ref={ruler} role="group" aria-label="时间刻度">
+          <RulerTicks start={start} end={end} width={width} fps={fps}/>
+          <div role="slider" data-drag="scrub" aria-label="播放头" className="timeline-seek" tabIndex={onSeek ? 0 : -1}
+            aria-valuemin={0} aria-valuemax={duration} aria-valuenow={head} aria-valuetext={clockTime(head)} aria-disabled={!onSeek}
+            title="点击或拖动预览，方向键逐帧移动" onKeyDown={event => {
+              if (!onSeek) return;
+              const time = keyboardTime(event, playhead, frame, 0, duration);
+              if (time !== null) onSeek(time);
+            }}/>
+        </div>
+      </div>
+      <div className="timeline-row"><span className="timeline-label">选区</span>
+        <div className="timeline-range-lane" data-time-lane="range" title="拖动空白处选段，拖动两端调整入出点">
+          {rangeVisible && <div className="timeline-range-bar" data-drag="move" title="拖动整个选区" role="slider" aria-label="平移选区"
+            tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-valuemin={0} aria-valuemax={duration - (shown.end - shown.start)}
+            aria-valuenow={shown.start} aria-valuetext={clockTime(shown.start) + ' – ' + clockTime(shown.end)}
+            style={{left: percent(shown.start) + '%', width: percent(shown.end) - percent(shown.start) + '%'}}
+            onKeyDown={event => rangeKeys(event, 'move')}/>}
+          {(['start', 'end'] as const).map(edge => rangeVisible && inView(shown[edge]) && <div key={edge} data-drag={edge}
+            className={'timeline-handle ' + edge} role="slider" aria-label={edge === 'start' ? '选区入点' : '选区出点'}
+            title={(edge === 'start' ? '入点 ' : '出点 ') + clockTime(shown[edge])}
+            tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-valuemin={edge === 'start' ? 0 : shown.start}
+            aria-valuemax={edge === 'start' ? shown.end : duration} aria-valuenow={shown[edge]} aria-valuetext={clockTime(shown[edge])}
+            style={{left: 'clamp(0px, calc(' + percent(shown[edge]) + '% - ' + (edge === 'start' ? 9 : 1) + 'px), calc(100% - 10px))'}}
+            onKeyDown={event => rangeKeys(event, edge)}/>)}
+        </div>
+      </div>
+      <div className="timeline-row"><span className="timeline-label">镜头</span>
+        <div className="timeline-scene-lane" data-time-lane="scene" role="group" aria-label="镜头时间轴"
+          aria-disabled={disabled} aria-describedby={helpId} tabIndex={disabled || !scenes.length ? -1 : 0}
+          title="点击选镜头，跨镜头拖动扩选；方向键选镜头，Shift 加方向键扩选" onKeyDown={sceneKeys}>
+          {selectedScene && selectedScene.end > start && selectedScene.start < end && <span className="timeline-selected-scene"
+            style={{left: percent(selectedScene.start) + '%', width: percent(selectedScene.end) - percent(selectedScene.start) + '%'}}/>}
+          <SceneStrip scenes={scenes} start={start} end={end} width={width}/>
+        </div>
+      </div>
+      <div className="timeline-row"><span className="timeline-label">音频</span>
+        <div className="timeline-audio-lane" data-time-lane="scrub" title="点击或拖动定位原片">
+          {audio && <AudioStrip audio={audio} start={start} end={end} width={width}/>}
+        </div>
+      </div>
+      <div className="timeline-row"><span className="timeline-label">记录</span>
+        <RecordLanes records={records} start={start} end={end} width={width} onOpen={onOpenRecord}/>
+      </div>
+      {inView(head) && <div className="timeline-overlay" aria-hidden="true"><i style={{left: percent(head) + '%'}}/></div>}
+    </div>
+    <div className="timeline-row timeline-navigation"><span className="timeline-label">全片</span>
+      <div data-time-lane="overview" className="timeline-overview" role="slider" aria-label="时间轴视窗"
+        title="拖动视窗平移；点击两侧快速定位视窗" tabIndex={0} aria-valuemin={0} aria-valuemax={duration - span}
+        aria-valuenow={start} aria-valuetext={clockTime(start) + ' – ' + clockTime(end)} onKeyDown={event => {
+          const next = keyboardTime(event, start, span / 10, 0, duration - span);
+          if (next !== null) positionView(next, span, false);
+        }}>
+        {duration > 0 && <><span style={{left: start / duration * 100 + '%', width: span / duration * 100 + '%'}}/>
+          <i style={{left: clamp(head / duration, 0, 1) * 100 + '%'}}/></>}
+      </div>
+    </div>
+  </div>;
 }

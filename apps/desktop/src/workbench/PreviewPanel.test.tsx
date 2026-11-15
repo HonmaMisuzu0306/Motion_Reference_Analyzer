@@ -1,6 +1,8 @@
 import { it, expect, vi } from 'vitest';
-import { render, fireEvent } from '@testing-library/react';
+import { act, render, fireEvent } from '@testing-library/react';
 import { PreviewPanel } from './PreviewPanel';
+import type { PreviewHandle } from './PreviewPanel';
+import { createRef } from 'react';
 it('再次选择同镜头仍暂停并跳回起点', () => {
   const pause=vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{});
   const props={source:'video',seekRequest:{time:4.25,sequence:1},onTimeChange:vi.fn()};
@@ -39,4 +41,65 @@ it('原生拖动到选区外退出片段限制，结束后可普通播放',()=>{
  expect(video.currentTime).toBe(5);expect(exit).toHaveBeenCalledTimes(1);
  fireEvent.play(video);video.currentTime=6;fireEvent.timeUpdate(video);expect(video.currentTime).toBe(6);
  pause.mockRestore();play.mockRestore();
+});
+
+it('连续拖动时让正在解码的画面完成，随后跳到最新位置，取帧也等待最终落点', async()=>{
+ const pause=vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{});
+ const ref=createRef<PreviewHandle>();
+ const props={source:'video',onTimeChange:vi.fn()};
+ const view=render(<PreviewPanel ref={ref} {...props} seekRequest={{time:0,sequence:0}}/>);
+ const video=view.container.querySelector('video')!;
+ let time=0,seeking=false;
+ const requests:number[]=[];
+ Object.defineProperties(video,{
+  readyState:{value:4,configurable:true},
+  seeking:{get:()=>seeking,configurable:true},
+  currentTime:{get:()=>time,set:(next:number)=>{time=next;seeking=true;requests.push(next)},configurable:true},
+ });
+ const seek=(next:number)=>view.rerender(<PreviewPanel ref={ref} {...props} seekRequest={{time:next,sequence:next}}/>);
+ seek(2);seek(3);seek(4);
+ expect(requests).toEqual([2]);
+ const selection=ref.current!.captureTime();
+ seeking=false;fireEvent.seeked(video);
+ expect(requests).toEqual([2,4]);
+ seeking=false;fireEvent.seeked(video);
+ expect(await selection).toBe(4);
+ pause.mockRestore();
+});
+
+it('切换素材和解码失败都会结束仍在等待定位的取帧操作', async()=>{
+ const pause=vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{});
+ const ref=createRef<PreviewHandle>();
+ const props={seekRequest:{time:1,sequence:1},onTimeChange:vi.fn()};
+ const view=render(<PreviewPanel ref={ref} source="first" {...props}/>);
+ const captureError=vi.fn();
+ function waitForFrame(){
+  const video=view.container.querySelector('video')!;
+  Object.defineProperty(video,'seeking',{value:true,configurable:true});
+  void ref.current!.captureTime().catch(captureError);
+  return video;
+ }
+ waitForFrame();
+ await act(async()=>view.rerender(<PreviewPanel ref={ref} source="second" {...props}/>));
+ expect(captureError).toHaveBeenCalledTimes(1);
+ const video=waitForFrame();
+ await act(async()=>{fireEvent.error(video)});
+ expect(captureError).toHaveBeenCalledTimes(2);
+ pause.mockRestore();
+});
+
+it('原生播放器手动定位优先于此前排队的时间轴落点',()=>{
+ const pause=vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{});
+ const props={source:'v',onTimeChange:vi.fn()};
+ const view=render(<PreviewPanel {...props} seekRequest={{time:0,sequence:0}}/>);
+ const video=view.container.querySelector('video')!;
+ Object.defineProperty(video,'readyState',{value:4,configurable:true});
+ view.rerender(<PreviewPanel {...props} seekRequest={{time:2,sequence:1}}/>);
+ Object.defineProperty(video,'seeking',{value:true,configurable:true});
+ view.rerender(<PreviewPanel {...props} seekRequest={{time:3,sequence:2}}/>);
+ video.currentTime=8;fireEvent.seeking(video);
+ Object.defineProperty(video,'seeking',{value:false,configurable:true});
+ fireEvent.seeked(video);
+ expect(video.currentTime).toBe(8);
+ pause.mockRestore();
 });

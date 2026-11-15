@@ -3,13 +3,13 @@ import { api } from '../services/api';
 import { rangeError, type FramePosition, type SelectionRequest } from './selection';
 import './selection.css';
 import type { CaptureTime } from '../workbench/PreviewPanel';
-import { SelectionTimeline, type RangeTimelineProps } from './SelectionTimeline';
+import type { RangeTimelineProps } from './SelectionTimeline';
 
-export function SelectionControls({source,playhead,selected,busy,ensureProject,captureTime,onSubmit,onPlay,...timeline}:RangeTimelineProps & {
+export function SelectionControls({source,playhead,selected,busy,ensureProject,captureTime,onSubmit,onPlay,
+ duration,range:{start,end},onRangeChange,scenes}:Pick<RangeTimelineProps,'duration'|'range'|'onRangeChange'|'scenes'> & {
  source:string;playhead:number;selected:{time:{start:number;end:number}}|null;busy:boolean;ensureProject:()=>Promise<number>;
  captureTime:()=>Promise<CaptureTime>;onSubmit:(request:SelectionRequest)=>Promise<void>;onPlay:(start:number,end:number)=>void;
 }){
- const {duration,range:{start,end},onRangeChange,scenes}=timeline;
  const [frameTime,setFrameTime]=useState(0),[position,setPosition]=useState<FramePosition|null>(null);
  const [working,setWorking]=useState(false),[error,setError]=useState('');const generation=useRef(0);
  useEffect(()=>{
@@ -55,7 +55,6 @@ export function SelectionControls({source,playhead,selected,busy,ensureProject,c
    <button disabled={disabled||!selected} onClick={()=>{if(selected)onRangeChange({start:selected.time.start,end:selected.time.end})}}>使用当前镜头</button>
    <button title="选取 6 秒以内的一次叠化，两端各留至少 0.15 秒静止画面。此项只使用本地视频像素。" disabled={disabled||!!invalid||end-start>6} onClick={()=>void submit({kind:'clip',start,end,measurement:'opacity_blend'})}>测量叠化</button>
   </div>
-  <SelectionTimeline key={`${source}:${duration}`} {...timeline} playhead={playhead} disabled={disabled}/>
   <p className="muted">{Number.isFinite(start)&&Number.isFinite(end)&&end>start&&
    <span>选区 [{start.toFixed(3)}, {end.toFixed(3)}) 秒 · {(end-start).toFixed(3)} 秒{scenes?.length?` · ${covered} 个镜头`:''} · </span>}
    {invalid?<span className="selection-error" role="status">{invalid}</span>:'最长60秒'} · 结果独立保存{!source?' · 源视频未导入或缺失':''}</p>
