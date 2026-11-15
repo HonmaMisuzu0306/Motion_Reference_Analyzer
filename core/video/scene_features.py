@@ -7,7 +7,14 @@ import cv2
 import numpy as np
 from scenedetect.detectors import AdaptiveDetector
 
-SCENE_DETECT_VERSION = 'spatial-adaptive-v5'
+from video.scene_continuity import (
+    FEATURE_SIZE,
+    continuous_tracks,
+    describe_features,
+    match_features,
+)
+
+SCENE_DETECT_VERSION = 'spatial-local-tracks-v6'
 SCENE_CUT_THRESHOLD = 25.0
 MOTION_SIZE = 64
 _WINDOW = cv2.createHanningWindow((MOTION_SIZE, MOTION_SIZE), cv2.CV_32F)
@@ -29,6 +36,11 @@ class _Frame:
     time: float
     signature: np.ndarray
     rgb: np.ndarray
+    detail: np.ndarray
+
+    @cached_property
+    def features(self):
+        return describe_features(self.detail)
 
     @cached_property
     def gray(self) -> np.ndarray:
@@ -53,7 +65,8 @@ def _describe(time: float, image: np.ndarray) -> _Frame:
     if not isfinite(time):
         raise ValueError('帧时间必须为有限值')
     rgb = cv2.resize(image, (MOTION_SIZE, MOTION_SIZE), interpolation=cv2.INTER_AREA).astype(np.float32)
-    return _Frame(time, frame_signature(image), rgb)
+    detail = cv2.resize(image, (FEATURE_SIZE, FEATURE_SIZE), interpolation=cv2.INTER_AREA)
+    return _Frame(time, frame_signature(image), rgb, detail)
 
 
 def _translation(previous: _Frame, current: _Frame) -> _Motion | None:
@@ -168,6 +181,12 @@ class _Pair:
     def motion(self) -> _Motion | None:
         return _motion(self.before, self.current)
 
+    @cached_property
+    def tracks(self):
+        return match_features(self.before.features, self.current.features,
+                              self.current.time - self.before.time,
+                              (self.before.detail, self.current.detail))
+
 
 def _gradual_change(first: _Pair | None, second: _Pair | None) -> bool:
     """Require matching spatial change directions, not just similar magnitudes."""
@@ -191,7 +210,7 @@ def _flash_color(before: _Frame, current: _Frame, after: _Frame, threshold: floa
 
 
 class SceneBoundaryDetector:
-    """One-frame lookahead; retains at most three 64px descriptors between calls.
+    """One-frame lookahead; retains at most three bounded frame descriptors.
 
     For A -> flash -> A, publish no cut. For A -> flash -> B, publish one cut
     at the flash PTS (first observed change), not B's later PTS. Only provided
@@ -262,6 +281,14 @@ class SceneBoundaryDetector:
             if self._previous is not None and _consistent(self._previous.motion, pair.motion):
                 return []
             if following is not None and _consistent(pair.motion, following.motion):
+                return []
+        # Isolated temporal spikes already carry hard-cut evidence. Spend the
+        # extra feature-matching work on sustained changes, where motion can
+        # make the spatial detector repeatedly report cuts.
+        if not self._adaptive_cut and pair.tracks is not None:
+            if self._previous is not None and continuous_tracks(self._previous.tracks, pair.tracks):
+                return []
+            if following is not None and continuous_tracks(pair.tracks, following.tracks):
                 return []
         return [current.time]
 
