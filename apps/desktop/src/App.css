@@ -26,6 +26,13 @@
 .segmented>button:first-child{border-radius:var(--r-sm) 0 0 var(--r-sm)}
 .segmented>button:last-child{border-radius:0 var(--r-sm) var(--r-sm) 0}
 .segmented>button.primary{position:relative;z-index:1}
+.whole-analysis-menu{position:relative}
+.whole-analysis-menu summary{display:flex;align-items:center;gap:6px;list-style:none;cursor:pointer;height:30px;padding:0 10px;color:var(--text-2);background:var(--bg-2);border:1px solid var(--line);border-radius:var(--r-sm)}
+.whole-analysis-menu summary::after{content:'▾';font-size:10px}
+.whole-analysis-menu[open] summary,.whole-analysis-menu summary:hover{color:var(--text);background:var(--bg-3)}
+.whole-analysis-options{position:absolute;z-index:5;top:calc(100% + 4px);right:0;display:grid;gap:3px;min-width:154px;padding:4px;background:var(--bg-1);border:1px solid var(--line);border-radius:var(--r-md);box-shadow:var(--shadow-1)}
+.whole-analysis-options button{justify-content:flex-start}
+.app-bar:has(.whole-analysis-menu[open]){position:relative;z-index:5}
 
 /* ---------- Banners / progress ---------- */
 .banner-stack{display:flex;flex-direction:column;gap:6px;padding:8px 10px 0;animation:rise .2s var(--ease)}

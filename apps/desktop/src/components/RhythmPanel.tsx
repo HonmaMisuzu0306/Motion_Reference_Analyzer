@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type AudioAnalysis, type CutRhythm, type RhythmSummary, type Shot } from "../services/api";
+import { api, type AudioAnalysis, type BrowseScene, type CutRhythm, type RhythmSummary, type Shot } from "../services/api";
 import "./RhythmPanel.css";
 
 const audioLabels: Record<AudioAnalysis["status"], string> = {
@@ -23,17 +23,18 @@ export function CutRhythmView({ rhythm }: { rhythm?: CutRhythm }) {
   </div>;
 }
 
-export function RhythmPanel({ audio, summary, shots, selected, duration, source, busy, onAnalyze, onSelect, hidePlayer=false, externalPlayhead }: {
+export function RhythmPanel({ audio, summary, shots, selected, duration, source, busy, onAnalyze, onSelect, hidePlayer=false, externalPlayhead, browseScenes, pickedScene, onPickScene }: {
   audio?: AudioAnalysis; summary?: RhythmSummary; shots: Shot[]; selected: Shot | null;
   duration: number; source: string; busy: boolean; onAnalyze: () => void; onSelect: (shot: Shot) => void;
   hidePlayer?: boolean; externalPlayhead?: number;
+  browseScenes?: BrowseScene[]; pickedScene?: BrowseScene|null; onPickScene?: (scene:BrowseScene)=>void;
 }) {
   const [windowStart, setWindowStart] = useState(0);
   const [span, setSpan] = useState(30);
   const [playhead, setPlayhead] = useState(0);
   const [playbackError, setPlaybackError] = useState("");
   const player = useRef<HTMLVideoElement>(null);
-  const selectedStart = selected?.time.start ?? 0;
+  const selectedStart = selected?.time.start ?? pickedScene?.start ?? 0;
   const total = Math.max(duration, audio?.duration ?? 0, .001);
   const start = Math.max(0, Math.min(windowStart, Math.max(0, total - Math.min(span, total))));
   const end = Math.min(total, start + span);
@@ -69,7 +70,7 @@ export function RhythmPanel({ audio, summary, shots, selected, duration, source,
         <label>窗口长度<select aria-label="节奏窗口长度" value={span} onChange={e => setSpan(Number(e.target.value))}><option value={30}>30秒</option><option value={60}>60秒</option><option value={Math.max(120, total)}>完整视频</option></select></label>
         <span className="mono rhythm-range">{start.toFixed(2)}–{end.toFixed(2)}s</span>
       </div>
-      <button className="sm" disabled={busy} onClick={onAnalyze}>{audio?.status === "error" ? "重试音频分析" : "重新分析音频"}</button>
+      <button className="sm" disabled={busy} onClick={onAnalyze}>{audio?.status === "error" ? "重试音频分析" : !audio||audio.status==='pending'?'分析音频':'重新分析音频'}</button>
     </div>
     {audio?.message && <p className={audio.status === "error" ? "rhythm-error" : "rhythm-note"}>{audio.message}</p>}
     {!!summary?.excluded_shot_count && <p role="alert" className="rhythm-error">{summary.excluded_shot_count} 条旧镜头的时间原点未经确认，未参与节奏统计；请重新分析视频。</p>}
@@ -85,6 +86,10 @@ export function RhythmPanel({ audio, summary, shots, selected, duration, source,
       {visible(externalPlayhead??playhead) && <line x1={x(externalPlayhead??playhead)} x2={x(externalPlayhead??playhead)} y1="0" y2="120" stroke="#ffb648" strokeWidth="2" vectorEffect="non-scaling-stroke" />}
     </svg>
     <div className="rhythm-cuts" aria-label="镜头时间轴">
+      {browseScenes?.filter(s=>s.start<end&&s.end>start).map(s=>
+        <button key={s.shot_id} className={`unknown ${s===pickedScene?'selected':''}`}
+          style={{left:`${Math.max(0,x(s.start))/10}%`,width:`${Math.max(.1,(x(Math.min(s.end,end))-x(Math.max(s.start,start)))/10)}%`}}
+          aria-label={`选择分镜 ${s.shot_id}，${s.start.toFixed(3)}秒`} onClick={()=>onPickScene?.(s)}>{s.shot_id}</button>)}
       {visibleShots.map(s => <button key={`${s.shot_id}:${s.library_id ?? ""}`} className={`${s.rhythm?.beat_sync === true ? "sync" : s.rhythm?.beat_sync === false ? "off" : "unknown"} ${s === selected ? "selected" : ""}`}
         style={{ left: `${Math.max(0, x(s.time.start)) / 10}%`, width: `${Math.max(.1, (x(Math.min(s.time.end, end)) - x(Math.max(s.time.start, start))) / 10)}%` }}
         aria-label={`选择 ${s.shot_id}，${s.time.start.toFixed(3)}秒`} title={`${s.shot_id} · ${s.time.start.toFixed(3)}s · ${s.rhythm?.delta_ms == null ? "不可判断" : `${s.rhythm.delta_ms}ms`}`}

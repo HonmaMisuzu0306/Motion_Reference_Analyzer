@@ -1,30 +1,46 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../services/api';
+import { api, type SelectionMarker } from '../services/api';
 import { activeRecord, recordStatus, type SelectionRecord } from './selection';
 
 export function useSelectionRecords(projectId:number|null){
  const [items,setItems]=useState<SelectionRecord[]>([]),[total,setTotal]=useState(0),[selected,setSelected]=useState<SelectionRecord|null>(null);
+ const [markers,setMarkers]=useState<SelectionMarker[]>([]);
  const [checking,setChecking]=useState(false),[error,setError]=useState('');const currentProject=useRef(projectId);currentProject.current=projectId;
- const refresh=useCallback(async()=>{
-  if(projectId==null)return;
-  const data=await api.selectionRecords(projectId);
-  if(currentProject.current!==projectId)return;
-  setItems(data.items);setTotal(data.total);setError('');
+ const listRevision=useRef(0),detailRevision=useRef(0);
+ const refresh=useCallback(async(pid=projectId)=>{
+  if(pid==null)return;
+  const revision=++listRevision.current;
+  const data=await api.selectionRecords(pid);
+  if(currentProject.current!==pid||revision!==listRevision.current)return;
+  setItems(data.items);setTotal(data.total);setMarkers(data.markers??[]);setError('');
  },[projectId]);
- const choose=useCallback(async(id:string)=>{try{const value=await api.selectionRecord(id);if(value.project_id===currentProject.current)setSelected(value)}catch(err){setError(String(err))}},[]);
- useEffect(()=>{setItems([]);setTotal(0);setSelected(null);setError('');if(projectId==null)return;
+ const choose=useCallback(async(id:string)=>{
+  const revision=++detailRevision.current;
+  try{
+   const value=await api.selectionRecord(id);
+   if(value.project_id===currentProject.current&&revision===detailRevision.current){setSelected(value);return value}
+  }
+  catch(err){if(revision===detailRevision.current)setError(String(err))}
+ },[]);
+ const clear=()=>{detailRevision.current++;setSelected(null)};
+ useEffect(()=>{setItems([]);setTotal(0);setMarkers([]);detailRevision.current++;setSelected(null);setError('');if(projectId==null){setChecking(false);return}
   let cancelled=false;setChecking(true);void refresh().catch(err=>{if(!cancelled)setError(String(err))}).finally(()=>{if(!cancelled)setChecking(false)});
   return()=>{cancelled=true};
  },[projectId,refresh]);
- const running=items.some(activeRecord);
+ const running=items.some(activeRecord)||Boolean(selected&&activeRecord(selected));
  useEffect(()=>{if(!running)return;let cancelled=false;let timer:ReturnType<typeof setTimeout>;
   async function poll(){try{await refresh();if(!cancelled&&selected)await choose(selected.id)}catch(err){if(!cancelled)setError(String(err))}finally{if(!cancelled)timer=setTimeout(()=>void poll(),1000)}}
   timer=setTimeout(()=>void poll(),1000);
   return()=>{cancelled=true;clearTimeout(timer)};
  },[running,refresh,choose,selected?.id]);
- async function created(id:string){const value=await api.selectionRecord(id);setItems(old=>[value,...old.filter(r=>r.id!==id)]);setSelected(value);setTotal(n=>n+1)}
+ async function created(id:string){
+  const value=await api.selectionRecord(id);
+  if(value.project_id!==currentProject.current)return;
+  detailRevision.current++;setSelected(value);
+  await refresh(value.project_id);
+ }
  async function more(){if(projectId==null)return;try{const data=await api.selectionRecords(projectId,items.length);if(currentProject.current===projectId){setItems(old=>[...old,...data.items]);setTotal(data.total)}}catch(err){setError(String(err))}}
- return {items,total,selected,error,choose,created,more,clear:()=>setSelected(null),busy:running||checking};
+ return {items,total,markers,selected,error,choose,created,more,clear,busy:running||checking};
 }
 
 export function SelectionRecords({items,total,selected,onSelect,onMore,error}:{items:SelectionRecord[];total:number;selected:string|undefined;onSelect:(id:string)=>void;onMore:()=>void;error:string}){

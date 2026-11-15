@@ -25,6 +25,9 @@ export interface TimeRange {
   duration: number;
 }
 
+export interface BrowseScene extends TimeRange { shot_id: string }
+export interface SelectionMarker { id: string; kind: 'frame'|'clip'; start: number; end: number }
+
 export interface Observation {
   subject_type?: string;
   subject_position?: string;
@@ -421,13 +424,16 @@ export const api = {
   framePosition:(pid:number,time:number,pts?:number,direction:'current'|'previous'|'next'|'presented'='current')=>get(`/projects/${pid}/frame-position?time=${time}&direction=${direction}${pts==null?'':`&pts=${pts}`}`) as Promise<FramePosition>,
   previewUrl:(value:string)=>`${apiEndpoint}${value}`,
   submitSelection:(pid:number,request:SelectionRequest)=>post(`/projects/${pid}/selection-analyses`,request) as Promise<{record_id:string}>,
-  selectionRecords:(pid:number,offset=0)=>get(`/projects/${pid}/selection-analyses?limit=20&offset=${offset}`) as Promise<{items:SelectionRecord[];total:number}>,
+  selectionRecords:(pid:number,offset=0)=>get(`/projects/${pid}/selection-analyses?limit=20&offset=${offset}`) as Promise<{items:SelectionRecord[];total:number;markers?:SelectionMarker[]}>,
   selectionRecord:(id:string)=>get(`/selection-analyses/${encodeURIComponent(id)}`) as Promise<SelectionRecord>,
   verifySelectionSource:(id:string)=>get(`/selection-analyses/${encodeURIComponent(id)}/source-check`) as Promise<{source_available:boolean}>,
   selectionAssetUrl:(id:string,name:string)=>`${apiBase()}/selection-analyses/${encodeURIComponent(id)}/assets/${name.split('/').map(encodeURIComponent).join('/')}`,
   exportSelection:(id:string,format:'json'|'markdown'|'ae_blend')=>post(`/selection-analyses/${encodeURIComponent(id)}/export`,{format}) as Promise<{path:string}>,
   exportSelectionAe:(id:string,shotId:string,padded=false)=>post(`/selection-analyses/${encodeURIComponent(id)}/shots/${encodeURIComponent(shotId)}/export/ae${padded ? '?padded=true' : ''}`) as Promise<{path:string;message:string}>,
   importVideo: (path: string) => post("/video/import", { path }),
+  sceneIndex: (identity:string) => get(`/video/scene-index?identity=${encodeURIComponent(identity)}`) as Promise<{video_source_id:string;scenes:BrowseScene[]}>,
+  sceneThumbnailUrl: (identity:string, scene:BrowseScene) =>
+    `${apiBase()}/video/scene-thumbnail?identity=${encodeURIComponent(identity)}&start=${scene.start}&end=${scene.end}`,
   analyzeVideo: (mode:'full'|'basic'='full') => post("/video/analyze",{mode}),
   analyzeAudio: (force = false) => post("/video/analyze-audio", { force }),
   videoSourceUrl: (identity: string) => `${apiBase()}/video/source?identity=${encodeURIComponent(identity)}`,

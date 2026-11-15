@@ -122,6 +122,12 @@ def _decode_nearest_frame(
     return _decode_nearest_records(container, video_stream, [target_timestamp])[0]['image']
 
 
+def midpoint_frame(container, stream, start: float, end: float) -> np.ndarray:
+    """Nearest actual picture to the middle, constrained to the half-open range."""
+    targets = _representative_targets(start, end, 1)
+    return _decode_nearest_records(container, stream, targets, start=start, end=end)[0]['image']
+
+
 def _decode_nearest_records(
     container: av.container.InputContainer,
     video_stream: av.VideoStream,
@@ -133,11 +139,11 @@ def _decode_nearest_records(
     """Decode nearest actual frame, with optional strict half-open evidence bounds."""
     if not targets or any(not isfinite(target) or target < 0 for target in targets):
         raise ValueError('目标帧时间必须为非负有限数值')
-    seek_time = start if start is not None else targets[0]
-
     best_frames = [None] * len(targets)
     best_diffs = [float('inf')] * len(targets)
-    for frame in _decode_from_seek(container, video_stream, seek_time):
+    # No earlier frame can improve on one already at or before the first target.
+    # Seeking there keeps a thumbnail from decoding half of a long uncut scene.
+    for frame in _decode_from_seek(container, video_stream, targets[0]):
         actual_time = relative_frame_time(video_stream, frame.pts, frame.time_base)
         if start is not None and actual_time < start:
             continue
@@ -146,10 +152,8 @@ def _decode_nearest_records(
         distances = [abs(actual_time - target) for target in targets]
         improved = [index for index, distance in enumerate(distances) if distance < best_diffs[index]]
         if improved:
-            chosen = {'pts': frame.pts, 'timestamp': actual_time,
-                      'image': display_bgr(frame, video_stream)}
             for index in improved:
-                best_frames[index], best_diffs[index] = chosen, distances[index]
+                best_frames[index], best_diffs[index] = (frame, actual_time), distances[index]
         if actual_time >= targets[-1]:
             break
 
@@ -158,7 +162,12 @@ def _decode_nearest_records(
             raise RuntimeError(f'指定范围 [{start}, {end}) 内没有可解码帧')
         raise RuntimeError(f'无法在目标时间 {targets}s 附近解码帧')
 
-    return best_frames
+    records = {}
+    for frame, timestamp in best_frames:
+        if frame.pts not in records:
+            records[frame.pts] = {'pts': frame.pts, 'timestamp': timestamp,
+                                  'image': display_bgr(frame, video_stream)}
+    return [records[frame.pts] for frame, _ in best_frames]
 
 
 def create_contact_sheet(

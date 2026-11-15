@@ -16,6 +16,24 @@ def database(path):
     return path
 
 
+def test_timeline_covers_finished_selections_outside_the_current_page(tmp_path):
+    store = SelectionStore(database(tmp_path / 'library.sqlite'))
+    clip = store.create(1, 'clip', 'sha', {'start': 7.1, 'end': 8.3}, 'assets')
+    frame = store.create(1, 'frame', 'sha', {'frame': {'actual_time': 9.25}}, 'assets')
+    store.finish(clip, {'time': {'start': 7.1, 'end': 8.3}}, {}, [])
+    store.finish(frame, {'time': {'actual_time': 9.25}, 'partial_failures': ['OCR']}, {}, ['OCR'])
+    store.create(1, 'clip', 'sha', {'start': 1, 'end': 2}, 'assets')
+    other = store.create(2, 'clip', 'other', {'start': 0, 'end': 2}, 'assets')
+    store.finish(other, {}, {}, [])
+
+    page = store.list(1, limit=1)
+    assert len(page['items']) == 1
+    assert sorted(page['markers'], key=lambda m: m['start']) == [
+        {'id': clip, 'kind': 'clip', 'start': 7.1, 'end': 8.3},
+        {'id': frame, 'kind': 'frame', 'start': 9.25, 'end': 9.25},
+    ]
+
+
 def test_additive_v5_migration_keeps_existing_rows_and_fk(tmp_path):
     path = database(tmp_path / 'library.sqlite')
     with sqlite3.connect(path) as conn:

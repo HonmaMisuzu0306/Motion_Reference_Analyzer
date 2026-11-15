@@ -12,6 +12,7 @@ from .api import router as api_router
 from .model_api import router as model_router
 from .project_api import router as project_router
 from .region_api import router as region_router
+from .scene_api import router as scene_router
 from .settings_api import router as settings_router
 
 logging.basicConfig(
@@ -40,6 +41,7 @@ app.include_router(settings_router, prefix="/api/v1")
 app.include_router(model_router, prefix="/api/v1")
 app.include_router(project_router, prefix="/api/v1")
 app.include_router(region_router, prefix="/api/v1")
+app.include_router(scene_router, prefix="/api/v1")
 app.include_router(selection_router, prefix="/api/v1")
 app.add_middleware(CORSMiddleware,
     allow_origins=["tauri://localhost", "http://tauri.localhost"],

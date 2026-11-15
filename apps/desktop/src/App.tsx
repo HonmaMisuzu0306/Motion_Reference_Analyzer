@@ -279,6 +279,8 @@ function ProgressPanel({
 
 function App() {
   const restoring=useRef(true);
+  const statusRevision=useRef(0);
+  const wholeMenu=useRef<HTMLDetailsElement>(null);
   const [backend,setBackend]=useState<BackendStatus>({status:'starting',endpoint:null,owned:false,instance_id:'',message:'正在启动本地分析服务…'});
   const [bootAttempt,setBootAttempt]=useState(0);
   const [video, setVideo] = useState<VideoInfo | null>(null);
@@ -310,10 +312,12 @@ function App() {
   );
 
   const refreshStatus = useCallback(async () => {
+    const revision=statusRevision.current;
     try {
       const service=await pollBackend();
       if(service?.status==='error'){setBackend(service);return}
       const data = await api.projectStatus();
+      if(revision!==statusRevision.current)return;
       setStatus(data.status);
       setStatusMessage(data.message || "");
       setVideo(data.video);
@@ -326,6 +330,7 @@ function App() {
       setLibraryWarning(data.library_warning || "");
       setError(previous => previous.startsWith("无法连接后端:") ? "" : previous);
     } catch (err: unknown) {
+      if(revision!==statusRevision.current)return;
       const message = err instanceof Error ? err.message : String(err);
       setError(`无法连接后端: ${message}`);
     }
@@ -352,7 +357,6 @@ function App() {
 
   async function importVideo() {
     setError("");
-    setSelectedShotId(null);
     try {
       const selected = await invoke<string | null>("select_video");
       if (!selected) return;
@@ -360,6 +364,7 @@ function App() {
       setLoading(true);
       const data = await api.importVideo(selected);
       if (data.status === "ok") {
+        statusRevision.current++;
         setVideo(data.video as VideoInfo);
         setProjectId(null);
         setAudio(undefined); setRhythmSummary(undefined); setVideoSource(data.video_source_id); setVideoPath(selected);
@@ -378,6 +383,8 @@ function App() {
   }
 
   async function analyzeVideo(mode:'full'|'basic'='full') {
+    if(wholeMenu.current)wholeMenu.current.open=false;
+    setView("analysis");
     setError("");
     setLoading(true);
 
@@ -407,7 +414,7 @@ function App() {
 
   async function ensureSelectionProject(){
     if(projectId!=null)return projectId;
-    const saved=await api.saveProject();setProjectId(saved.project_id);
+    const saved=await api.saveProject();statusRevision.current++;setProjectId(saved.project_id);
     await api.putSession({project_id:saved.project_id,shot_library_id:selectedShot?.library_id??null,shot_id:selectedShot?.shot_id??null});
     return saved.project_id;
   }
@@ -450,6 +457,7 @@ function App() {
   }
 
   async function refreshShots() {
+    statusRevision.current++;
     try {
       const shotsResponse = await api.listShots();
       setShotList(shotsResponse);
@@ -488,12 +496,15 @@ function App() {
           <button onClick={importVideo} disabled={busy} className={!video?'primary':''}>
             <Icon name="import"/>导入视频
           </button>
-          <div className="segmented" role="group" aria-label="分析">
-            <button onClick={()=>analyzeVideo('full')} disabled={busy || !video} className={video&&!shots.length?'primary':''}>
-              <Icon name="analyze"/>分析视频
-            </button>
-            <button onClick={()=>analyzeVideo('basic')} disabled={busy||!video} title="仅分镜、运动测量与音频节奏，不调用视觉模型"><Icon name="bolt"/>基础分析</button>
-          </div>
+          <details className="whole-analysis-menu" ref={wholeMenu}
+            onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}}
+            onKeyDown={e=>{if(e.key==='Escape'){e.currentTarget.open=false;e.currentTarget.querySelector('summary')?.focus()}}}>
+            <summary><Icon name="film"/>整片分析</summary>
+            <div className="whole-analysis-options">
+              <button disabled={busy||!video} onClick={()=>void analyzeVideo('basic')} title="分镜、运动测量与音频节奏"><Icon name="bolt"/>整片基础分析</button>
+              <button disabled={busy||!video} onClick={()=>void analyzeVideo('full')} title="同时运行视觉模型与 OCR"><Icon name="analyze"/>整片完整分析</button>
+            </div>
+          </details>
           <div className="segmented" role="group" aria-label="导出">
             <button onClick={exportJson} disabled={shots.length === 0}>
               <Icon name="json"/>导出 JSON
@@ -537,7 +548,7 @@ function App() {
 
       <Workbench key={JSON.stringify([videoSource, videoPath])} video={video} source={videoSource} shots={shots} selected={selectedShot} audio={audio} summary={rhythmSummary} busy={busy} selections={selections} ensureProject={ensureSelectionProject} onSelectionSubmit={submitSelection}
         onSelect={shot=>setSelectedShotId(shotKey(shot))} onAnalyze={analyzeAudio}
-        detail={seek=>selectedShot?<ShotDetail shot={selectedShot} onSeekSource={videoSource ? seek : undefined}/>:<div className="empty-state"><Icon name="film" size={28}/><p>选择镜头查看画面、运动、文字和制作建议</p></div>}/>
+        detail={seek=>selectedShot?<ShotDetail shot={selectedShot} onSeekSource={videoSource ? seek : undefined}/>:<div className="empty-state"><Icon name="film" size={28}/><p>播放原片，圈选想拆解的片段</p></div>}/>
       </>}
       </div>
 

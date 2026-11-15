@@ -3,6 +3,9 @@
 .workspace-options{display:flex;align-items:center;gap:4px;height:40px;flex:none}
 .workspace-options .ghost.on{color:var(--text)}
 .workspace-options .ghost.on .icon{color:var(--accent)}
+.browse-more{margin:6px auto;display:block}
+.browse-inspector{padding:10px}
+.browse-inspector img{display:block;width:100%;object-fit:contain;border-radius:var(--r-sm);background:var(--bg-0)}
 
 .workbench-main{display:grid;grid-template-columns:var(--left-width) 6px minmax(260px,1fr) 6px var(--right-width);min-height:180px;flex:1}
 .panel{background:var(--bg-1);min-height:0;min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:var(--r-lg);display:flex;flex-direction:column;box-shadow:var(--shadow-1)}

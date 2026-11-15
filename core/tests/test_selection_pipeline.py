@@ -1,11 +1,16 @@
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from app.config import AppConfig
+from selection import pipeline
 from selection.frames import locate_frame
 from selection.models import JobSnapshot, SelectionRequest
 from selection.pipeline import run_selection
-from selection.static import StaticVisionAnalysis
+from selection.static import STATIC_PROMPT_VERSION, StaticObservation, StaticVisionAnalysis
 from tests.test_audio import write_av_video
+from tests.test_scene_motion import FPS, texture, write_frames
 from vision.analyzer import ShotAnalyzer
 from vision.mock import MockVisionProvider
 
@@ -81,3 +86,69 @@ def test_one_real_frame_in_clip_does_not_generate_motion_or_animation(tmp_path):
     assert 'transform' not in shot['ae_recipe']
     assert 'animation_plan' not in shot['ae_recipe']
     assert result['partial_failures']
+
+
+def test_selected_fast_cuts_reuse_only_verified_static_inputs(tmp_path, monkeypatch):
+    a, b = texture(76), texture(77)
+    path = write_frames(tmp_path / 'montage.mp4', [texture()] * 12 + [a, b] + [texture(95)] * 12)
+    request = SelectionRequest(kind='clip', start=12 / FPS, end=14 / FPS)
+    job = snapshot(tmp_path, path, request)
+    calls = []
+
+    def recognize(self, image, context):
+        calls.append(context)
+        return StaticVisionAnalysis(observations=StaticObservation(composition=f'reading {len(calls)}'))
+
+    def readings(result):
+        return [s['observations']['composition'] for s in result['shots']]
+
+    monkeypatch.setattr(MockVisionProvider, 'analyze_static_frame', recognize)
+    first = run_selection(job, lambda *args: None)
+    assert readings(first) == ['reading 1', 'reading 2']
+    assert calls == [locate_frame(path, index / FPS).identity.model_dump() for index in (12, 13)]
+    assert calls == [shot['frame_identities'][0] for shot in first['shots']]
+    next_job = replace(job, record_id='second', assets_dir=tmp_path / 'second')
+    assert readings(run_selection(next_job, lambda *args: None)) == readings(first)
+    assert all((next_job.assets_dir / 'shots' / s['shot_id'] / s['frames'][0]).is_file() for s in first['shots'])
+    assert len(calls) == 2
+    assert all(s['provider_versions']['prompt'] == STATIC_PROMPT_VERSION for s in first['shots'])
+
+    sample = pipeline.sample_range_frames
+
+    def changed_pixels(source, start, end, count):
+        frames = sample(source, start, end, count)
+        return [replace(f, image=255 - f.image) for f in frames] if start == request.start else frames
+
+    monkeypatch.setattr(pipeline, 'sample_range_frames', changed_pixels)
+    assert readings(run_selection(job, lambda *args: None)) == ['reading 3', 'reading 2']
+    changed_model = replace(job, model_identity='replacement-model')
+    assert readings(run_selection(changed_model, lambda *args: None)) == ['reading 4', 'reading 5']
+    monkeypatch.setattr(pipeline, 'STATIC_PROMPT_VERSION', 'new-static-prompt')
+    assert readings(run_selection(changed_model, lambda *args: None)) == ['reading 6', 'reading 7']
+
+
+@pytest.mark.parametrize('kind', ['frame', 'clip'])
+@pytest.mark.parametrize('bad_answer', [
+    StaticVisionAnalysis.model_validate(StaticVisionAnalysis().model_dump()),
+    StaticVisionAnalysis(analysis_error='模型不可用'),
+    {'observations': {'composition': 'truncated'}},
+], ids=['empty', 'error', 'incomplete'])
+def test_unusable_static_selection_is_reported_and_retried(tmp_path, monkeypatch, kind, bad_answer):
+    path = write_av_video(tmp_path / 'source.mp4', duration=1, audio=False)
+    request = (SelectionRequest(kind='frame', frame=locate_frame(path, .05).identity, preview_token='bound')
+               if kind == 'frame' else SelectionRequest(kind='clip', start=.01, end=.06))
+    job = snapshot(tmp_path, path, request)
+    good = StaticVisionAnalysis(observations=StaticObservation(composition='verified reading'))
+    answers = iter([bad_answer, good])
+    monkeypatch.setattr(MockVisionProvider, 'analyze_static_frame', lambda *args: next(answers))
+
+    def selected(result):
+        return result['frame'] if kind == 'frame' else result['shots'][0]
+
+    failed = run_selection(job, lambda *args: None)
+    message = selected(failed)['analysis_error'].strip()
+    assert message and message in failed['partial_failures']
+    for _ in range(2):
+        record = selected(run_selection(job, lambda *args: None))
+        assert record['observations']['composition'] == 'verified reading'
+        assert not record['analysis_error']

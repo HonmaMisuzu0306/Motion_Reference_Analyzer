@@ -46,6 +46,25 @@ def _save(frame, path):
     Image.fromarray(frame.image[:, :, ::-1]).save(path)
 
 
+def _analyze_static_frame(provider, image, identity, cache_path, warnings):
+    cached = VisionCache.read_static(cache_path)
+    if cached is not None:
+        return cached
+    try:
+        analysis = provider.analyze_static_frame(image, identity)
+    except Exception as exc:
+        return StaticVisionAnalysis(analysis_error=str(exc) or type(exc).__name__)
+    if not isinstance(analysis, StaticVisionAnalysis):
+        return StaticVisionAnalysis(analysis_error='单帧视觉模型返回的结果格式无效')
+    if analysis == StaticVisionAnalysis():
+        return StaticVisionAnalysis(analysis_error='单帧视觉模型返回了空结果')
+    try:
+        VisionCache.write_static(cache_path, analysis)
+    except OSError:
+        warnings.append('缓存写入失败，分析结果仍可保存')
+    return analysis
+
+
 def _measure_clip(snapshot, result, report):
     start, end = snapshot.request.start, snapshot.request.end
     result['time'] = {'start': start, 'end': end, 'duration': end - start}
@@ -102,15 +121,7 @@ def run_selection(snapshot: JobSnapshot, report) -> dict:
         _save(frame, image)
         result['time'] = frame.identity.model_dump()
         report('vision', 0, 1, '分析静态构图与可见效果')
-        cached_file = cache_root / 'static.json'
-        analysis = VisionCache.read_static(cached_file)
-        if analysis is None:
-            analysis = provider.analyze_static_frame(image, result['time'])
-            if not analysis.analysis_error:
-                try:
-                    VisionCache.write_static(cached_file, analysis)
-                except OSError:
-                    warnings.append('缓存写入失败，分析结果仍可保存')
+        analysis = _analyze_static_frame(provider, image, result['time'], cache_root / 'static.json', warnings)
         if analysis.analysis_error:
             warnings.append(analysis.analysis_error)
             partial_failures.append(analysis.analysis_error)
@@ -136,7 +147,8 @@ def run_selection(snapshot: JobSnapshot, report) -> dict:
     else:
         ranges = _measure_clip(snapshot, result, report)
         shots, identities, static_analyses = [], {}, {}
-        analyzer = ShotAnalyzer(provider, VisionCache(cache_root / 'vision'), config.vision_max_retries)
+        vision_cache = VisionCache(cache_root / 'vision')
+        analyzer = ShotAnalyzer(provider, vision_cache, config.vision_max_retries)
         ocr_analyzer = ShotOCRAnalyzer(ocr, OCRCache(cache_root / 'ocr'), config.ocr_target_fps,
                                        config.ocr_min_frames, config.ocr_max_frames,
                                        config.ocr_max_long_edge, strict_range=True)
@@ -168,8 +180,14 @@ def run_selection(snapshot: JobSnapshot, report) -> dict:
                 note = f'{shot.shot_id}仅包含一张实际画面；运动、转场和文字动画证据不足，改为静态分析'
                 warnings.append(note)
                 partial_failures.append(note)
+                shot.provider_versions['prompt'] = STATIC_PROMPT_VERSION
+
                 def static_vision():
-                    analysis = provider.analyze_static_frame(assets / 'shots' / shot.shot_id / shot.frames[0], identities[shot.shot_id][0])
+                    image = assets / 'shots' / shot.shot_id / shot.frames[0]
+                    identity = identities[shot.shot_id][0]
+                    paths = vision_cache.static_paths([(shot.shot_id, identity, image)], snapshot.source_hash,
+                                                      versions['vision'], STATIC_PROMPT_VERSION)
+                    analysis = _analyze_static_frame(provider, image, identity, paths[shot.shot_id], warnings)
                     if analysis.analysis_error:
                         raise RuntimeError(analysis.analysis_error)
                     static_analyses[shot.shot_id] = analysis

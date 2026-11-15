@@ -7,6 +7,15 @@ from video.orientation import display_dimensions
 from video.timing import picture_end
 
 
+def picture_duration(container, stream) -> float:
+    """Length of the picture track, including VFR movies without stream duration."""
+    if stream.duration is not None:
+        return float(stream.duration * stream.time_base)
+    # Matroska often omits the stream duration. B-frame packets arrive in decode order.
+    return max((picture_end(stream, packet) for packet in container.demux(stream)
+                if packet.pts is not None), default=0.0)
+
+
 def read_video_metadata(video_path: str | Path) -> dict[str, Any]:
     """读取视频元数据，返回时长、分辨率、帧率、编码等信息。"""
     path = Path(video_path)
@@ -23,13 +32,7 @@ def read_video_metadata(video_path: str | Path) -> dict[str, Any]:
 
         # Selection and scene boundaries use the video clock. Audio can start
         # earlier or end later, so the container length may include no picture.
-        if video_stream.duration is not None:
-            duration = float(video_stream.duration * video_stream.time_base)
-        else:
-            # Matroska often omits the stream duration. Read compressed packet
-            # timestamps in presentation order by taking the maximum (B-frames).
-            duration = max((picture_end(video_stream, packet) for packet in container.demux(video_stream)
-                            if packet.pts is not None), default=0.0)
+        duration = picture_duration(container, video_stream)
         fps = float(video_stream.average_rate) if video_stream.average_rate else 0.0
         width, height = display_dimensions(video_stream)
         codec = video_stream.codec_context.codec.name if video_stream.codec_context.codec else "unknown"

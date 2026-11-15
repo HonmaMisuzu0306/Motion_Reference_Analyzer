@@ -71,7 +71,16 @@ class SelectionStore:
                 '{}' AS result_json,progress_json,status,assets_dir,versions_json,warnings_json,error,created_at,updated_at
                 FROM selection_analyses WHERE project_id=?
                 ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?''', (project_id, limit, offset)).fetchall()
-        return {'items': [_record(row) for row in rows], 'total': total}
+            page = {'items': [_record(row) for row in rows], 'total': total}
+            if offset == 0:
+                # Keep the whole timeline navigable without loading historical result JSON.
+                markers = conn.execute('''SELECT id, kind,
+                    COALESCE(json_extract(request_json,'$.start'), json_extract(request_json,'$.frame.actual_time')) AS start,
+                    COALESCE(json_extract(request_json,'$.end'), json_extract(request_json,'$.frame.actual_time')) AS end
+                    FROM selection_analyses WHERE project_id=? AND status IN ('done','completed_with_warnings')
+                    ORDER BY start, created_at, id''', (project_id,))
+                page['markers'] = [dict(row) for row in markers if row['start'] is not None and row['end'] is not None]
+        return page
 
     def update_progress(self, record_id: str, stage: str, completed: int, total: int, message: str) -> None:
         progress = {'stage': stage, 'completed': completed, 'total': total, 'message': message}

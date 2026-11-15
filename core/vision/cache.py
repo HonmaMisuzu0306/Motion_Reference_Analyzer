@@ -56,10 +56,10 @@ class VisionCache:
     def _cache_path(self, key: str) -> Path:
         return self.cache_dir / f"{key}.json"
 
-    def static_paths(self, frames: Sequence[tuple[str, float, Path]], source_hash: str,
+    def static_paths(self, frames: Sequence[tuple[str, float | dict[str, Any], Path]], source_hash: str,
                      model_info: dict, prompt_version: str) -> dict[str, Path]:
-        """A batch answer belongs to the ordered peer frames in this source and prompt."""
-        identity = json.dumps([source_hash, [(key, time) for key, time, _ in frames]])
+        """Use each frame's timestamp or exact selection identity, in input order."""
+        identity = json.dumps([source_hash, [(key, evidence) for key, evidence, _ in frames]], sort_keys=True)
         key = self._make_key(identity, [image for _, _, image in frames],
                              model_info.get('model_id', 'unknown'), prompt_version, model_info)
         return {shot_id: self.cache_dir / f'static-{key}-{index}.json'
