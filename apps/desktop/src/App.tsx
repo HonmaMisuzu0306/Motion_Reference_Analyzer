@@ -287,7 +287,7 @@ function App() {
   const [audio, setAudio] = useState<AudioAnalysis>();
   const [rhythmSummary, setRhythmSummary] = useState<RhythmSummary>();
   const [videoSource, setVideoSource] = useState("");
-  const [videoPath, setVideoPath] = useState("");
+  const [importSequence, setImportSequence] = useState(0);
   const [status, setStatus] = useState<AnalysisStatus>("idle");
   const [statusMessage, setStatusMessage] = useState("");
   const [progress, setProgress] = useState<AnalysisProgress | null>(null);
@@ -324,7 +324,6 @@ function App() {
       setAudio(data.audio);
       setRhythmSummary(data.rhythm_summary);
       setVideoSource(data.video_source_id);
-      setVideoPath(data.video_path || "");
       setProjectId(data.library_project_id??null);
       setProgress(data.progress);
       setLibraryWarning(data.library_warning || "");
@@ -369,7 +368,8 @@ function App() {
         const restored=savedShots?.video_source_id===data.video_source_id?savedShots:null;
         setVideo(data.video as VideoInfo);
         setProjectId(data.library_project_id??null);
-        setAudio(undefined); setRhythmSummary(undefined); setVideoSource(data.video_source_id); setVideoPath(selected);
+        setAudio(undefined); setRhythmSummary(undefined); setVideoSource(data.video_source_id);
+        setImportSequence(sequence=>sequence+1);
         setShotList(restored);
         setSelectedShotId(restored?.shots[0]?shotKey(restored.shots[0]):null);
         setStatus(data.analysis_status??"imported");
@@ -548,7 +548,7 @@ function App() {
 
       {showProgressPanel && <ProgressPanel progress={progress} elapsed={elapsed} />}
 
-      <Workbench key={JSON.stringify([videoSource, videoPath])} video={video} source={videoSource} shots={shots} selected={selectedShot} audio={audio} summary={rhythmSummary} busy={busy} selections={selections} ensureProject={ensureSelectionProject} onSelectionSubmit={submitSelection}
+      <Workbench key={JSON.stringify([videoSource, importSequence])} video={video} source={videoSource} shots={shots} selected={selectedShot} audio={audio} summary={rhythmSummary} busy={busy} selections={selections} ensureProject={ensureSelectionProject} onSelectionSubmit={submitSelection}
         onSelect={shot=>setSelectedShotId(shotKey(shot))} onAnalyze={analyzeAudio}
         detail={seek=>selectedShot?<ShotDetail shot={selectedShot} onSeekSource={videoSource ? seek : undefined}/>:<div className="empty-state"><Icon name="film" size={28}/><p>播放原片，圈选想拆解的片段</p></div>}/>
       </>}
