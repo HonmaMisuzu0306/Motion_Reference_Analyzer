@@ -24,6 +24,7 @@ from audio.rhythm import VIDEO_CLOCK_VERSION, apply_rhythm
 from cv import MotionCache, analyze_shot_motion, fuse_motion
 from cv.cache import CV_ALGORITHM_VERSION
 from db import ReferenceLibrary
+from db.connection import get_db_path
 from db.library import SourceIdentityMismatch
 from db.models import FilterSet
 from db.paths import resolve_path, video_hash
@@ -147,13 +148,13 @@ def import_video(req: VideoImportRequest):
             analysis_status="imported",
         )
         try:
-            library = _get_library()
-            saved_id = library.project_id_for_hash(digest)
+            if get_db_path().is_file():
+                library = _get_library()
+                saved_id = library.project_id_for_hash(digest)
+                if saved_id is not None:
+                    project = _open_saved_project(library, saved_id, imported=project)
         except (OSError, sqlite3.Error) as exc:
             project.library_warning = f"暂时无法读取参考库：{exc}"
-        else:
-            if saved_id is not None:
-                project = _open_saved_project(library, saved_id, imported=project)
     except ContentMismatch as exc:
         raise HTTPException(409, str(exc)) from exc
     except FileNotFoundError as exc:
