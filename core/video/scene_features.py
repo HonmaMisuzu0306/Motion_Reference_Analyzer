@@ -21,7 +21,7 @@ from video.scene_effects import (
     light_support,
 )
 
-SCENE_DETECT_VERSION = 'spatial-pose-light-v7'
+SCENE_DETECT_VERSION = 'spatial-pose-light-v9'
 SCENE_CUT_THRESHOLD = 25.0
 MOTION_SIZE = FLOW_SIZE
 _WINDOW = cv2.createHanningWindow((MOTION_SIZE, MOTION_SIZE), cv2.CV_32F)
@@ -179,7 +179,6 @@ def _consistent(first: _Motion | None, second: _Motion | None) -> bool:
 class _Pair:
     before: _Frame
     current: _Frame
-    held: bool = False
 
     @cached_property
     def score(self) -> float:
@@ -212,8 +211,7 @@ def _continuous_effect(first: _Pair, second: _Pair) -> bool:
         return False
     return continuous_deformation(
         first.deformation, second.deformation,
-        first.current.time - first.before.time, second.current.time - second.before.time,
-        first.held or second.held)
+        first.current.time - first.before.time, second.current.time - second.before.time)
 
 
 def _gradual_change(first: _Pair | None, second: _Pair | None) -> bool:
@@ -257,7 +255,6 @@ class SceneBoundaryDetector:
         self._pose: _Frame | None = None
         self._pose_change: _Pair | None = None
         self._pose_cut = False
-        self._holds = 0
         # PySceneDetect's local contrast ratio rejects sustained visual changes.
         # A one-frame window preserves adjacent two-frame edits without imposing
         # a minimum shot duration. Spatial and flash checks still verify cuts.
@@ -290,18 +287,20 @@ class SceneBoundaryDetector:
         before = self._pose or pair.before
         current = pair.current
         if before is not pair.before:
-            pair = _Pair(before, current, held=True)
+            pair = _Pair(before, current)
         previous = self._pose_change
-        if (not cuts and pair.score <= 2
-                and cv2.norm(before.rgb, current.rgb, cv2.NORM_L1) <= 1.5 * before.rgb.size):
-            self._holds += 1
-            if self._holds <= 2 and current.time - before.time <= .16:
-                self._pose = before
+        within_window = current.time - before.time <= .16 + 1e-9
+        same_pose = (not cuts and pair.score <= 2
+                     and cv2.norm(before.rgb, current.rgb, cv2.NORM_L1) <= 1.5 * before.rgb.size)
+        if same_pose or not within_window:
+            # A held drawing keeps its first PTS whether the stream repeats
+            # pixels or represents the same hold as one long VFR picture.
+            self._pose = before if same_pose else current
+            if within_window:
                 return []
-            # A long hold cannot establish motion for a much later jump.
             published = [previous.current.time] if self._pose_cut else []
-            self._pose, self._pose_change, self._pose_cut = current, None, False
-            return published
+            self._pose_change, self._pose_cut = None, False
+            return published + cuts
 
         # A verified flash at a real edit already carries the first observable
         # boundary. It must retain its timestamp and must not confirm another pose.
@@ -309,7 +308,7 @@ class SceneBoundaryDetector:
         continuous = (previous is not None and (self._pose_cut or bool(cuts))
                       and not flash_cut and _continuous_effect(previous, pair))
         published = [previous.current.time] if self._pose_cut and not continuous else []
-        self._pose, self._pose_change, self._holds = current, pair, 0
+        self._pose, self._pose_change = current, pair
         self._pose_cut = False
         if cuts and not continuous:
             if not flash_cut and (pair.light is not None or pair.deformation is not None):

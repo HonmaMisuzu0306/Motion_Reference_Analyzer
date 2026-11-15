@@ -1,6 +1,7 @@
 """Benchmark metrics must not inflate success or require hand-supplied sample files."""
 import importlib.util
 import json
+from fractions import Fraction
 from pathlib import Path
 
 import av
@@ -9,6 +10,7 @@ import pytest
 
 from selection.media import detect_range_scenes
 from tests.test_scene_motion import FPS, cuts, texture, write_frames
+from video.scene_features import SceneBoundaryDetector
 
 SPEC = importlib.util.spec_from_file_location(
     'benchmark_scenes', Path(__file__).resolve().parents[2] / 'scripts/benchmark_scenes.py')
@@ -156,3 +158,47 @@ def test_held_pose_cut_needs_another_observed_pose_to_confirm_motion(tmp_path):
     path = write_frames(tmp_path / 'held.mp4', [a, a, b, b, c, c])
     assert len(detect_range_scenes(path, 0, 4 / FPS)) == 2
     assert len(detect_range_scenes(path, 0, 6 / FPS)) == 1
+
+
+@pytest.mark.parametrize('effect', ['puppet', 'sweep'])
+@pytest.mark.parametrize('changes,last,expected', [
+    ((24, 26), 27, [24, 26]),  # The first drawing is held before the two jumps.
+    ((2, 24), 25, [2, 24]),    # A plateau separates the two jumps.
+    ((2, 4), 27, []),          # The animation settles after three nearby poses.
+])
+def test_long_hold_keeps_the_same_cuts_with_or_without_duplicate_frames(tmp_path, effect, changes, last, expected):
+    art = texture(width=256, height=160)
+    if effect == 'puppet':
+        art = (art > 128).astype(np.uint8) * 255
+        poses = [benchmark._puppet_pose(art, i) for i in (3, 4, 5)]
+    else:
+        poses = [benchmark._sweep(art, i) for i in (5, 6, 7)]
+    middle, final = changes
+    sparse = sorted({0, 1, middle, middle + 1, final, final + 1, last})
+    for name, timestamps in [('cfr', range(last + 1)), ('vfr', sparse),
+                             ('poses', [0, middle, final, last])]:
+        path = tmp_path / f'{name}.nut'
+        with av.open(str(path), 'w') as output:
+            stream = output.add_stream('ffv1', rate=FPS)
+            stream.width, stream.height, stream.pix_fmt = 256, 160, 'bgr0'
+            for i in timestamps:
+                image = poses[0] if i < middle else poses[1] if i < final else poses[2]
+                frame = av.VideoFrame.from_ndarray(image, format='bgr24')
+                frame.pts, frame.time_base = i, Fraction(1, FPS)
+                for packet in stream.encode(frame):
+                    output.mux(packet)
+            for packet in stream.encode():
+                output.mux(packet)
+        for result in cuts(path, (last + 1) / FPS):
+            assert result == pytest.approx([i / FPS for i in expected], abs=.001), name
+
+
+def test_pose_window_includes_exactly_160_ms_at_different_source_offsets():
+    art = (texture(width=256, height=160) > 128).astype(np.uint8) * 255
+    a, b, c = (benchmark._puppet_pose(art, i) for i in (3, 4, 5))
+    for origin in (0, 1):
+        detector = SceneBoundaryDetector()
+        found = []
+        for i, image in enumerate((a, a, b, b, c, c)):
+            found.extend(detector.push(float(origin + Fraction(i * 2, 25)), image))
+        assert found + detector.finish() == []

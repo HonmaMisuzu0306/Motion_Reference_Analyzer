@@ -128,7 +128,7 @@ def deformation(before, after):
     return Deformation(forward, backward, first, second)
 
 
-def continuous_deformation(first, second, first_elapsed, second_elapsed, held):
+def continuous_deformation(first, second, first_elapsed, second_elapsed):
     # Both fields are sampled on the common middle pose, with opposite signs.
     common = first.target_support & second.source_support
     if common.mean() < .025:
@@ -139,9 +139,9 @@ def continuous_deformation(first, second, first_elapsed, second_elapsed, held):
     b = outgoing * (interval / second_elapsed)
     magnitude = np.maximum(np.linalg.norm(a, axis=1), np.linalg.norm(b, axis=1))
     agreement = np.linalg.norm(a - b, axis=1) <= .6 + .55 * magnitude
-    if held:
-        # A drawn step can land and ease into a held pose. Allow the artwork
-        # to slow down if both measured displacements keep the same direction.
+    if max(first_elapsed, second_elapsed) >= 1.5 * interval:
+        # When successive poses have different durations, a drawn step can
+        # ease into a hold. Require both displacements to keep the same direction.
         x, y = np.linalg.norm(incoming, axis=1), np.linalg.norm(outgoing, axis=1)
         aligned = np.einsum('ij,ij->i', incoming, outgoing) >= .9 * x * y
         agreement |= aligned & (np.minimum(x, y) >= .25 * np.maximum(x, y))
