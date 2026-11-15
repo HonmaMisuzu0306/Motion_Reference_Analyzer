@@ -95,3 +95,40 @@ it('底部同一条时间轴展示镜头、选区和音频，拖播放头时原�
   expect(work.onSelectionSubmit).not.toHaveBeenCalled();
   pause.mockRestore();
 });
+
+it('拖到 64 秒后立即分析当前帧，媒体准备前提示重试，就绪后只提交 64 秒的帧',async()=>{
+  const scene={shot_id:'all',start:0,end:100,duration:100};
+  vi.mocked(api.sceneIndex).mockResolvedValueOnce({video_source_id:'source-A',scenes:[scene]});
+  const work=props();
+  const frame={source_hash:'hash',stream_index:0,pts:1920,time_base_num:1,time_base_den:30,video_origin:0,requested_time:64,actual_time:64};
+  const locate=vi.spyOn(api,'framePosition').mockResolvedValue({frame,preview_token:'only64',preview_url:'/frame'});
+  const view=render(<Workbench {...work} video={{...video,duration:100}}/>);
+  const player=view.container.querySelector('video')!;
+  const pause=vi.spyOn(player,'pause').mockImplementation(()=>{});
+  const ruler=screen.getByRole('group',{name:'时间刻度'});
+  vi.spyOn(ruler,'getBoundingClientRect').mockReturnValue(new DOMRect(0,0,100,20));
+  for(const type of ['pointerdown','pointerup']){
+    const event=new MouseEvent(type,{bubbles:true,button:0,clientX:64});
+    Object.defineProperty(event,'pointerId',{value:1});
+    fireEvent(ruler,event);
+  }
+  expect(screen.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuenow')).toBe('64');
+  const analyze=screen.getByRole('button',{name:'分析当前帧'});
+  await act(async()=>{fireEvent.click(analyze)});
+  expect(locate).not.toHaveBeenCalled();
+  expect(work.onSelectionSubmit).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert').textContent).toContain('重新取帧');
+  Object.defineProperty(player,'readyState',{value:4,configurable:true});
+  await act(async()=>{fireEvent.click(analyze)});  // The loadedmetadata handler still has to apply the seek.
+  expect(locate).not.toHaveBeenCalled();
+  fireEvent.loadedMetadata(player);
+  expect(player.currentTime).toBe(64);
+  Object.defineProperty(player,'seeking',{value:true,configurable:true});
+  fireEvent.click(analyze);
+  expect(locate).not.toHaveBeenCalled();
+  Object.defineProperty(player,'seeking',{value:false,configurable:true});
+  await act(async()=>{fireEvent.seeked(player)});
+  expect(locate.mock.calls).toEqual([[1,64]]);
+  expect(work.onSelectionSubmit.mock.calls).toEqual([[{kind:'frame',frame,preview_token:'only64'}]]);
+  pause.mockRestore();locate.mockRestore();
+});

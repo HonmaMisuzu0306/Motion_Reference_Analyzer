@@ -75,11 +75,14 @@ it('切换素材和解码失败都会结束仍在等待定位的取帧操作', a
  const captureError=vi.fn();
  function waitForFrame(){
   const video=view.container.querySelector('video')!;
+  Object.defineProperty(video,'readyState',{value:4,configurable:true});
+  fireEvent.loadedMetadata(video);
   Object.defineProperty(video,'seeking',{value:true,configurable:true});
   void ref.current!.captureTime().catch(captureError);
   return video;
  }
- waitForFrame();
+ await act(async()=>{waitForFrame()});
+ expect(captureError).not.toHaveBeenCalled();
  await act(async()=>view.rerender(<PreviewPanel ref={ref} source="second" {...props}/>));
  expect(captureError).toHaveBeenCalledTimes(1);
  const video=waitForFrame();

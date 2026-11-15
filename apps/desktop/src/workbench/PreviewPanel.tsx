@@ -8,6 +8,7 @@ export const PreviewPanel=forwardRef<PreviewHandle,{source:string;seekRequest:Se
  const player=useRef<HTMLVideoElement>(null),presented=useRef<number|null>(null);const [error,setError]=useState('');
  const range=useRef(playRange),internalSeek=useRef<number|null>(null);
  const queuedSeek=useRef<{from:number;to:number}|null>(null);
+ const awaitingMetadataSeek=useRef(true);
  const waitingCaptures=useRef(new Set<(error?:Error)=>void>());
  function finishCaptures(error?:Error){
   for(const done of waitingCaptures.current)done(error);
@@ -19,8 +20,9 @@ export const PreviewPanel=forwardRef<PreviewHandle,{source:string;seekRequest:Se
  useEffect(()=>{range.current=playRange},[playRange]);
  const timeCallback=useRef(onTimeChange);timeCallback.current=onTimeChange;
  useImperativeHandle(ref,()=>({captureTime:async()=>{
-  const video=player.current;if(!video)return 0;video.pause();
+  const video=player.current;if(!video)throw new Error('尚无可读取的源视频');video.pause();
   if(video.error)throw new Error('源视频解码失败，无法读取当前帧');
+  if(video.readyState<1||awaitingMetadataSeek.current)throw new Error('视频正在加载，请在预览就绪后重新取帧');
   if(video.seeking||queuedSeek.current)await new Promise<void>((resolve,reject)=>{
    waitingCaptures.current.add(error=>error?reject(error):resolve());
   });
@@ -31,7 +33,9 @@ export const PreviewPanel=forwardRef<PreviewHandle,{source:string;seekRequest:Se
   return ()=>finishCaptures(new Error('源视频已切换，请重新取帧'));
  },[source]);
  useEffect(()=>{
-  const video=player.current;if(!video||video.readyState<1)return;
+  const video=player.current;
+  awaitingMetadataSeek.current=!video||video.readyState<1;
+  if(!video||awaitingMetadataSeek.current)return;
   exitRange();video.pause();
   // Let the decoder present intermediate frames while the pointer keeps moving.
   if(video.seeking)queuedSeek.current={from:video.currentTime,to:seekRequest.time};
@@ -53,7 +57,7 @@ export const PreviewPanel=forwardRef<PreviewHandle,{source:string;seekRequest:Se
   return()=>{cancelled=true;video.cancelVideoFrameCallback(id)};
  },[source]);
  return <div className="preview-body">{source?<video ref={player} key={source} controls preload="metadata" src={api.videoSourceUrl(source)}
-  onLoadedMetadata={e=>{const video=e.currentTarget;seekTo(video,playRange?.start??seekRequest.time);timeCallback.current(video.currentTime);if(playRange)void video.play().catch(err=>setError(String(err)))}}
+  onLoadedMetadata={e=>{const video=e.currentTarget;seekTo(video,playRange?.start??seekRequest.time);awaitingMetadataSeek.current=false;timeCallback.current(video.currentTime);if(playRange)void video.play().catch(err=>setError(String(err)))}}
   onSeeking={e=>{presented.current=null;const time=e.currentTarget.currentTime;
    if(queuedSeek.current&&Math.abs(time-queuedSeek.current.from)>0.00001)queuedSeek.current=null;
    if(range.current&&(internalSeek.current===null||Math.abs(time-internalSeek.current)>0.00001)&&(time<range.current.start||time>=range.current.end))exitRange();
