@@ -1,9 +1,12 @@
 import hashlib
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from app.settings import atomic_json
 from schemas.vision import VisionAnalysis
+from selection.static import StaticVisionAnalysis
 
 
 class VisionCache:
@@ -52,6 +55,32 @@ class VisionCache:
 
     def _cache_path(self, key: str) -> Path:
         return self.cache_dir / f"{key}.json"
+
+    def static_paths(self, frames: Sequence[tuple[str, float, Path]], source_hash: str,
+                     model_info: dict, prompt_version: str) -> dict[str, Path]:
+        """A batch answer belongs to the ordered peer frames in this source and prompt."""
+        identity = json.dumps([source_hash, [(key, time) for key, time, _ in frames]])
+        key = self._make_key(identity, [image for _, _, image in frames],
+                             model_info.get('model_id', 'unknown'), prompt_version, model_info)
+        return {shot_id: self.cache_dir / f'static-{key}-{index}.json'
+                for index, (shot_id, _, _) in enumerate(frames)}
+
+    @staticmethod
+    def read_static(path: Path) -> StaticVisionAnalysis | None:
+        try:
+            data = json.loads(path.read_bytes())
+            analysis = StaticVisionAnalysis.model_validate(data, strict=True)
+            if (not analysis.analysis_error and analysis != StaticVisionAnalysis()
+                    and analysis.model_dump(mode='json') == data):
+                return analysis
+        except (OSError, ValueError):
+            pass
+        return None
+
+    @staticmethod
+    def write_static(path: Path, result: StaticVisionAnalysis) -> None:
+        if not result.analysis_error and result != StaticVisionAnalysis():
+            atomic_json(path, result.model_dump(mode='json'))
 
     def get(
         self,

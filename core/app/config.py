@@ -45,6 +45,9 @@ class AppConfig(BaseSettings):
         default=1,
         description="VLM 调用失败后的最大重试次数",
     )
+    vision_static_batch_size: int = Field(
+        default=1, ge=1, le=4, description="每次独立识别的连续单帧镜头数，1 表示逐张识别",
+    )
     cv_cache_dir: Path = Field(
         default=Path(__file__).parent.parent.parent / "output" / "cv_cache",
         description="CV 运动测量缓存目录",

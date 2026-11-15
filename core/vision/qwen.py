@@ -1,19 +1,23 @@
 import base64
 import io
+import json
 import logging
+from itertools import combinations
 from math import ceil
 from pathlib import Path
 from typing import Any
 
 import httpx
 from PIL import Image
+from pydantic import BaseModel
 
 from ocr.typography_parser import parse_typography_output
 from ocr.typography_prompts import get_typography_prompt
 from schemas.typography import TypographyAnalysis
 from schemas.vision import VisionAnalysis
+from selection.static import StaticVisionAnalysis
 from vision.parser import parse_vision_output
-from vision.prompts import get_shot_analysis_prompt
+from vision.prompts import get_shot_analysis_prompt, get_static_frame_prompt
 from vision.provider import ShotContext, VisionProvider
 
 logger = logging.getLogger(__name__)
@@ -26,6 +30,60 @@ logger = logging.getLogger(__name__)
 DEFAULT_NUM_CTX = 16384
 DEFAULT_NUM_PREDICT = 2048
 OUTPUT_PROTOCOL_VERSION = "json-prefill-bounded-v2"
+
+
+class _StaticBatchItem(BaseModel):
+    shot_id: str
+    analysis: StaticVisionAnalysis
+
+
+class _StaticBatch(BaseModel):
+    results: list[_StaticBatchItem]
+
+
+def _parse_static_analysis(raw: Any) -> StaticVisionAnalysis:
+    if not isinstance(raw, dict):
+        raise ValueError('静态分析结果必须为 JSON 对象')
+    value = StaticVisionAnalysis.model_validate(raw, strict=True)
+    # Pydantic normally fills missing nested fields and ignores extra keys.
+    # Compare with the wire result so an unfinished observation cannot be cached.
+    normalized = value.model_dump()
+    if 'analysis_error' not in raw:
+        normalized.pop('analysis_error')
+    if raw != normalized:
+        raise ValueError('静态分析结果缺少字段或包含不符合约定的字段')
+    return value
+
+
+def _parse_static_batch(raw: str, images: dict[str, str]) -> dict[str, StaticVisionAnalysis]:
+    envelope = json.loads(raw)
+    if not isinstance(envelope, dict) or not isinstance(envelope.get('results'), list):
+        return {}
+    accepted = {}
+    seen = set()
+    for item in envelope['results']:
+        if not isinstance(item, dict):
+            continue
+        shot_id = item.get('shot_id')
+        if not isinstance(shot_id, str) or shot_id not in images:
+            continue
+        if shot_id in seen:
+            accepted.pop(shot_id, None)
+            continue
+        seen.add(shot_id)
+        try:
+            value = _parse_static_analysis(item.get('analysis'))
+        except ValueError:
+            continue
+        if not value.analysis_error and value != StaticVisionAnalysis():
+            accepted[shot_id] = value
+    # A real Qwen response copied every field between different source images.
+    # Identical input bytes may legitimately receive identical descriptions.
+    ambiguous = set()
+    for (left, first), (right, second) in combinations(accepted.items(), 2):
+        if first == second and images[left] != images[right]:
+            ambiguous.update((left, right))
+    return {key: value for key, value in accepted.items() if key not in ambiguous}
 
 
 def _bound_output_schema(schema: dict[str, Any]) -> None:
@@ -82,8 +140,8 @@ class QwenVisionProvider(VisionProvider):
         """将图片编码为 base64 裸串（Ollama 原生 images 字段格式）。"""
         return base64.b64encode(image_path.read_bytes()).decode("utf-8")
 
-    def _context_size(self, messages: list[dict[str, Any]]) -> int:
-        if not self._automatic_context:
+    def _context_size(self, messages: list[dict[str, Any]], *, require_fit: bool = False) -> int:
+        if not self._automatic_context and not require_fit:
             return self.num_ctx
         image_tokens = 0
         text_bytes = 0
@@ -95,9 +153,14 @@ class QwenVisionProvider(VisionProvider):
                     # 1024-image-token floor for resizing and media delimiters.
                     image_tokens += max(1280, ceil(image.width / 32) * ceil(image.height / 32))
         required = image_tokens + ceil(text_bytes / 2) + 512 + self.num_predict
+        if require_fit and (self.num_predict <= 0 or required > self.num_ctx):
+            raise ValueError('独立图片批次超出可用上下文或输出预算')
+        if not self._automatic_context:
+            return self.num_ctx
         return min(self.num_ctx, 8192) if required <= 8192 else self.num_ctx
 
-    def _json_payload(self, messages: list[dict[str, Any]], schema: dict[str, Any]) -> dict[str, Any]:
+    def _json_payload(self, messages: list[dict[str, Any]], schema: dict[str, Any], *,
+                      require_fit: bool = False) -> dict[str, Any]:
         # Do not prefill any observations: all JSON values come from the model.
         _bound_output_schema(schema)
         messages = [dict(message) for message in messages]
@@ -113,7 +176,7 @@ class QwenVisionProvider(VisionProvider):
             "format": schema,
             "options": {
                 "temperature": 0.2,
-                "num_ctx": self._context_size(messages),
+                "num_ctx": self._context_size(messages, require_fit=require_fit),
                 "num_predict": self.num_predict,
             },
         }
@@ -136,7 +199,7 @@ class QwenVisionProvider(VisionProvider):
             )
         return raw
 
-    def _request_content(self, payload: dict[str, Any]) -> str:
+    def _request_content(self, payload: dict[str, Any], *, retry_truncation: bool = True) -> str:
         for attempt in range(2):
             response = self._client.post(f'{self.api_base}/api/chat', json=payload)
             response.raise_for_status()
@@ -144,7 +207,7 @@ class QwenVisionProvider(VisionProvider):
             try:
                 return self._response_content(data)
             except RuntimeError:
-                if (attempt or data.get('done_reason') != 'length'
+                if (attempt or not retry_truncation or data.get('done_reason') != 'length'
                         or not self._automatic_context or not self._automatic_output):
                     raise
                 logger.warning('VLM output reached its initial budget; retrying once with full budget')
@@ -260,18 +323,44 @@ class QwenVisionProvider(VisionProvider):
             return TypographyAnalysis(observations=[f"Typography 分析失败: {exc}"],
                                       analysis_error=f"Typography 分析失败: {exc}")
 
-    def analyze_static_frame(self, image: Path, context: dict):
-        from selection.static import StaticVisionAnalysis
-        from vision.prompts import get_static_frame_prompt
-
+    def analyze_static_frame(self, image: Path, context: dict) -> StaticVisionAnalysis:
         try:
             messages = [{'role': 'system', 'content': '你是严谨的静态画面分析助手。描述使用简体中文。'},
                         {'role': 'user', 'content': get_static_frame_prompt(),
                          'images': [self._encode_image(image)]}]
             raw = self._request_content(self._json_payload(messages, StaticVisionAnalysis.model_json_schema()))
-            return StaticVisionAnalysis.model_validate_json(raw)
+            return _parse_static_analysis(json.loads(raw))
         except Exception as exc:
             return StaticVisionAnalysis(analysis_error=f'单帧视觉分析失败：{exc}')
+
+    def analyze_static_batch(self, items: list[tuple[str, Path]]) -> dict[str, StaticVisionAnalysis]:
+        """Analyze up to four independent frames. The caller retries missing IDs individually."""
+        if not 1 <= len(items) <= 4:
+            return {}
+        ids = [shot_id for shot_id, _ in items]
+        if any(not isinstance(i, str) or not i.strip() for i in ids) or len(set(ids)) != len(ids):
+            return {}
+        messages = [{'role': 'system', 'content': (
+            '每条用户消息都是一张来自独立镜头的图片，shot_id 仅标识该图片。'
+            '逐图分别检查文字、主体、配色和可见效果，每个 shot_id 只输出它自己的一条 analysis。'
+            '不要把不同图片看作连续帧，也不要把其他图片的人物、文字、特效或运动填到本图。'
+            '对每一张图片使用下列静态分析要求：' + get_static_frame_prompt()
+        )}]
+        try:
+            images = {}
+            for shot_id, image in items:
+                images[shot_id] = self._encode_image(image)
+                messages.append({'role': 'user', 'content': '本图的 shot_id = ' + json.dumps(shot_id, ensure_ascii=False),
+                                 'images': [images[shot_id]]})
+            schema = _StaticBatch.model_json_schema()
+            schema['$defs']['_StaticBatchItem']['properties']['shot_id']['enum'] = ids
+            payload = self._json_payload(messages, schema, require_fit=True)
+            schema['properties']['results'].update(minItems=len(items), maxItems=len(items))
+            raw = self._request_content(payload, retry_truncation=False)
+            return _parse_static_batch(raw, images)
+        except (ValueError, OSError, httpx.HTTPError, RuntimeError) as exc:
+            logger.warning('独立图片批次无法使用，回退逐图分析：%s', exc)
+            return {}
 
     def get_model_info(self) -> dict[str, Any]:
         return {

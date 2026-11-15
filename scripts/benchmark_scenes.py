@@ -26,7 +26,7 @@ CORE = Path(__file__).resolve().parents[1] / 'core'
 if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
 
-CASE_DESCRIPTIONS = {
+DEFAULT_CASES = {
     'same_color_layout_cut': 'Equal global colors, reversed left/right composition at the hard cut.',
     'brightness_cut': 'A sustained hard cut between dark and bright rendered frames.',
     'static_noise': 'One still scene with independent low-amplitude sensor/compression-like noise.',
@@ -38,6 +38,11 @@ CASE_DESCRIPTIONS = {
     'cross_content_cut': 'A sustained cut between unrelated deterministic textured scenes.',
     'two_frame_insert': 'A two-frame bright insert, with separate entry and exit hard cuts.',
     'flash_at_cut': 'A flash coinciding with an actual scene change; first observable change is the boundary.',
+}
+CASE_DESCRIPTIONS = {
+    **DEFAULT_CASES,
+    'one_frame_content_insert': 'A single textured shot between two identical shots, with entry and exit cuts.',
+    'one_frame_montage': 'Five distinct one-frame shots between two sustained shots, with six hard cuts.',
 }
 
 
@@ -133,6 +138,11 @@ def generate_case(output_dir: Path, name: str, *, fps: int = 24, duration: float
         'same_color_layout_cut', 'brightness_cut', 'cross_content_cut', 'flash_at_cut'} else []
     if name == 'two_frame_insert':
         expected = [frame_time, (cut_frame + 2) / fps]
+    if name == 'one_frame_content_insert':
+        expected = [frame_time, (cut_frame + 1) / fps]
+    if name == 'one_frame_montage':
+        montage_start = min(cut_frame, count - 6)
+        expected = [i / fps for i in range(montage_start, montage_start + 6)]
     with av.open(str(path), 'w') as output:
         stream = output.add_stream('libx264', rate=fps)
         stream.width, stream.height, stream.pix_fmt = width, height, 'yuv420p'
@@ -149,6 +159,15 @@ def generate_case(output_dir: Path, name: str, *, fps: int = 24, duration: float
                 pixels = base if i < cut_frame else other
             elif name == 'two_frame_insert':
                 pixels = np.full_like(base, 255) if cut_frame <= i < cut_frame + 2 else base
+            elif name == 'one_frame_content_insert':
+                pixels = other if i == cut_frame else base
+            elif name == 'one_frame_montage':
+                if i < montage_start:
+                    pixels = base
+                elif i < montage_start + 5:
+                    pixels = _texture(width, height, seed + 2 + i - montage_start)
+                else:
+                    pixels = other
             elif name == 'flash_at_cut':
                 pixels = base if i < cut_frame else np.full_like(base, 255) if i == cut_frame else other
             elif name == 'static_noise':
@@ -183,7 +202,7 @@ def run_benchmark(output_dir: Path, *, tolerance: float = .05, fps: int = 24,
 
     output_dir = Path(output_dir)
     match_cuts([], [], tolerance)  # Validate before writing any media.
-    names = list(CASE_DESCRIPTIONS) if cases is None else cases
+    names = list(DEFAULT_CASES) if cases is None else cases
     if not names or any(name not in CASE_DESCRIPTIONS for name in names) or len(set(names)) != len(names):
         raise ValueError('Choose distinct, known benchmark cases')
     results = []

@@ -15,7 +15,7 @@ from schemas.typography import TextRegion, TextTrack, TypographyResult
 from selection.static import StaticHypothesis, StaticObservation, StaticVisionAnalysis
 from tests.test_analysis_boundary_publication import measurement_for_range
 from tests.test_metadata import _create_test_video
-from video.frame_sampler import sample_frames
+from video.frame_sampler import iter_shot_frames, sample_frames
 from vision.mock import MockVisionProvider
 
 
@@ -111,7 +111,12 @@ def test_single_representative_image_can_use_independent_reliable_cv_without_sem
         client, tmp_path, monkeypatch):
     path = _create_test_video(tmp_path / 'independent-cv.mp4', duration=1)
     monkeypatch.setattr(MockVisionProvider, 'analyze_shot', forbidden_temporal)
-    monkeypatch.setattr(api, 'sample_frames', lambda *a, **kw: sample_frames(*a, **kw)[:1])
+
+    def only_first_frame(source, shots):
+        for meta, count, sampled in iter_shot_frames(source, shots):
+            yield meta, count, sampled[:1]
+
+    monkeypatch.setattr(api, 'iter_shot_frames', only_first_frame)
     monkeypatch.setattr(api, 'analyze_shot_motion', lambda *a, **kw: measurement_for_range(0))
     shot = analyze(client, path)
     assert len(shot['frames']) == 1 and shot['motion'] == {}

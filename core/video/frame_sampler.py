@@ -1,3 +1,5 @@
+from collections.abc import Iterable, Iterator
+from itertools import chain
 from math import isfinite
 from pathlib import Path
 from typing import Any
@@ -7,7 +9,7 @@ import numpy as np
 from PIL import Image
 
 from video.orientation import display_bgr
-from video.timing import relative_frame_time, video_origin
+from video.timing import relative_frame_time
 
 
 def sample_frames(
@@ -17,20 +19,98 @@ def sample_frames(
     count: int = 3,
 ) -> list[dict[str, Any]]:
     """Return unique representative frames with actual PTS in [start, end)."""
-    if count <= 0:
-        raise ValueError("count 必须大于 0")
-    if not all(isfinite(value) for value in (start, end)) or not 0 <= start < end:
-        raise ValueError('代表帧时间范围必须满足 0 <= start < end，且为有限数值')
-
-    duration = end - start
+    targets = _representative_targets(start, end, count)
     frames = {}
     with av.open(str(video_path)) as container:
         video_stream = next(s for s in container.streams if s.type == "video")
-        targets = [start + duration * i / (count + 1) for i in range(1, count + 1)]
         for frame in _decode_nearest_records(container, video_stream, targets, start=start, end=end):
             frames.setdefault(frame['pts'], {'timestamp': frame['timestamp'], 'image': frame['image']})
 
     return sorted(frames.values(), key=lambda frame: frame['timestamp'])
+
+
+def _representative_targets(start: float, end: float, count: int) -> list[float]:
+    if count <= 0:
+        raise ValueError("count 必须大于 0")
+    if not all(isfinite(value) for value in (start, end)) or not 0 <= start < end:
+        raise ValueError('代表帧时间范围必须满足 0 <= start < end，且为有限数值')
+    return [start + (end - start) * i / (count + 1) for i in range(1, count + 1)]
+
+
+def _ordered_shot_targets(shots):
+    previous_end = 0.0
+    for shot in shots:
+        start, end = shot['start'], shot['end']
+        targets = _representative_targets(start, end, 5 if shot['duration'] > 5.0 else 3)
+        if start < previous_end:
+            raise ValueError('代表帧镜头必须按时间顺序排列且不能重叠')
+        previous_end = end
+        yield shot, targets
+
+
+def iter_shot_frames(
+    video_path: str | Path, shots: Iterable[dict[str, Any]],
+) -> Iterator[tuple[dict[str, Any], int, list[dict[str, Any]]]]:
+    """Yield (shot, requested count, frames) from one presentation-order decode."""
+    requests = _ordered_shot_targets(shots)
+    first = next(requests, None)
+    if first is None:
+        return
+
+    with av.open(str(video_path)) as container:
+        stream = next(s for s in container.streams if s.type == 'video')
+        frames = _decode_from_seek(container, stream, first[0]['start'] or None)
+        decoded = ((relative_frame_time(stream, f.pts, f.time_base), f) for f in frames)
+        current = next(decoded, None)
+        for shot, targets in chain((first,), requests):
+            start, end = shot['start'], shot['end']
+            while current is not None and current[0] < start:
+                current = next(decoded, None)
+            if current is None or current[0] >= end:
+                raise RuntimeError(f'指定范围 [{start}, {end}) 内没有可解码帧')
+
+            nearest = [current] * len(targets)
+            while current[0] < targets[-1]:
+                current = next(decoded, None)
+                if current is None or current[0] >= end:
+                    break  # Keep the boundary frame for the following shot.
+                timestamp = current[0]
+                for index, target in enumerate(targets):
+                    if abs(timestamp - target) < abs(nearest[index][0] - target):
+                        nearest[index] = current
+
+            # Hold at most one decoded candidate per target. Only final winners need BGR.
+            selected = {}
+            for timestamp, frame in nearest:
+                if frame.pts not in selected:
+                    selected[frame.pts] = {'timestamp': timestamp, 'image': display_bgr(frame, stream)}
+            yield shot, len(targets), sorted(selected.values(), key=lambda frame: frame['timestamp'])
+
+
+def _decode_from_seek(container, stream, start: float | None) -> Iterator[av.VideoFrame]:
+    """Start at or before the requested presentation time. None reads a fresh stream."""
+    stream.codec_context.skip_frame = 'NONE'
+    if start is None:
+        return container.decode(stream)
+
+    origin_pts = stream.start_time or 0
+    seek_pts = origin_pts + int(start / stream.time_base)
+    backoff_pts = max(1, int(1 / stream.time_base))
+    while True:
+        container.seek(seek_pts, stream=stream, backward=True)
+        decoded = container.decode(stream)
+        first = next(decoded, None)
+        if first is not None:
+            timestamp = relative_frame_time(stream, first.pts, first.time_base)
+            if timestamp <= start or seek_pts == origin_pts:
+                return chain((first,), decoded)
+        if seek_pts == origin_pts:
+            return iter(())
+        # An open GOP can seek by decode time to a keyframe presented after
+        # start, dropping its leading B-frames. Retry only an overshoot or EOF.
+        decoded.close()
+        seek_pts = max(origin_pts, seek_pts - backoff_pts)
+        backoff_pts *= 2
 
 
 def _decode_nearest_frame(
@@ -53,19 +133,11 @@ def _decode_nearest_records(
     """Decode nearest actual frame, with optional strict half-open evidence bounds."""
     if not targets or any(not isfinite(target) or target < 0 for target in targets):
         raise ValueError('目标帧时间必须为非负有限数值')
-    video_stream.codec_context.skip_frame = "NONE"
-    origin = video_origin(video_stream)
-    # One bounded decoding pass keeps the first eligible frame available even
-    # when a tiny interval's nominal target rounds up to its excluded end.
     seek_time = start if start is not None else targets[0]
-    target_pts = int((seek_time + origin) / video_stream.time_base)
-    container.seek(target_pts, stream=video_stream, backward=True)
 
     best_frames = [None] * len(targets)
     best_diffs = [float('inf')] * len(targets)
-    for frame in container.decode(video_stream):
-        if frame.pts is None:
-            raise ValueError('视频帧缺少实际时间戳')
+    for frame in _decode_from_seek(container, video_stream, seek_time):
         actual_time = relative_frame_time(video_stream, frame.pts, frame.time_base)
         if start is not None and actual_time < start:
             continue

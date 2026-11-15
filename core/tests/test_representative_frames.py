@@ -1,7 +1,9 @@
 """Actual presentation times and strict shot ownership for visual evidence."""
+from contextlib import contextmanager
 from fractions import Fraction
 from math import nextafter
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import av
 import numpy as np
@@ -15,7 +17,8 @@ from selection.frames import iter_range_frames, locate_frame
 from selection.media import detect_range_scenes, sample_range_frames
 from tests.test_scene_motion import write_frames
 from tests.test_selection_frames import write_vfr
-from video.frame_sampler import create_contact_sheet, sample_frames
+from video import frame_sampler
+from video.frame_sampler import create_contact_sheet, iter_shot_frames, sample_frames
 from video.scene_detect import detect_scenes
 from video.timing import relative_frame_time
 
@@ -88,6 +91,109 @@ def test_vfr_returns_actual_unique_times_and_never_borrows_outside_range(tmp_pat
     for start, end in [(.05, .10), (nextafter(.04, float('inf')), .11), (.12, .13)]:
         with pytest.raises(RuntimeError, match='范围.*没有可解码帧'):
             sample_frames(path, start, end)
+
+
+def test_ordered_shots_use_one_decode_with_exact_vfr_pixels_and_ties(tmp_path, monkeypatch):
+    path = tmp_path / 'oriented-vfr.mp4'
+    with av.open(str(path), 'w') as output:
+        stream = output.add_stream('libx264', rate=8)
+        stream.width, stream.height, stream.pix_fmt = 48, 32, 'yuv420p'
+        stream.time_base = stream.codec_context.time_base = Fraction(1, 8)
+        stream.codec_context.sample_aspect_ratio = Fraction(4, 3)
+        stream.set_display_rotation(90, hflip=True)
+        y, x = np.indices((32, 48))
+        for pts in [0, 2, 4, 5, 7, 8, 10, 16, 24, 32, 40, 48, 56, 60]:
+            pixels = np.stack([x * 5, y * 7, x + y + pts * 2], axis=-1).astype(np.uint8)
+            frame = av.VideoFrame.from_ndarray(pixels, format='bgr24')
+            frame.pts, frame.time_base = 80 + pts, Fraction(1, 8)
+            for packet in stream.encode(frame):
+                output.mux(packet)
+        for packet in stream.encode():
+            output.mux(packet)
+
+    ranges = [(0., .5), (.5, nextafter(.5, float('inf'))), (.625, 6.625), (7., 8.)]
+    shots = [dict(start=s, end=e, duration=e - s) for s, e in ranges]
+    expected = [sample_frames(path, s, e, 5 if e - s > 5 else 3) for s, e in ranges]
+    opens = []
+    decoded = []
+    open_video = av.open
+
+    @contextmanager
+    def tracked_open(path):
+        with open_video(path) as video:
+            def track_decode(stream):
+                for frame in video.decode(stream):
+                    decoded.append(relative_frame_time(stream, frame.pts, frame.time_base))
+                    yield frame
+
+            source = SimpleNamespace(streams=video.streams, seek=Mock(wraps=video.seek),
+                                     decode=Mock(wraps=track_decode))
+            opens.append(source)
+            yield source
+
+    monkeypatch.setattr(av, 'open', tracked_open)
+    convert = Mock(wraps=frame_sampler.display_bgr)
+    monkeypatch.setattr(frame_sampler, 'display_bgr', convert)
+    sampled = iter_shot_frames(path, shots)
+    first = next(sampled)
+    assert convert.call_count == len(first[2]) == 2
+    assert max(decoded) <= shots[0]['end']
+    results = [first, *sampled]
+    assert len(opens) == opens[0].decode.call_count == 1
+    assert opens[0].seek.call_count <= 1
+    assert [shot for shot, _, _ in results] == shots
+    assert [count for _, count, _ in results] == [3, 3, 5, 3]
+    assert [[f['timestamp'] for f in frames] for _, _, frames in results] == [
+        [0., .25], [.5], [1.25, 3., 4., 5., 6.], [7., 7.5]]
+    assert convert.call_count == sum(len(frames) for frames in expected)
+    for (_, _, actual), reference in zip(results, expected, strict=True):
+        for frame, baseline in zip(actual, reference, strict=True):
+            assert frame['timestamp'] == baseline['timestamp']
+            assert frame['image'].shape == (64, 32, 3)
+            np.testing.assert_array_equal(frame['image'], baseline['image'])
+
+
+@pytest.mark.parametrize('start,end', [(.05, .10), (.12, .13)])
+def test_ordered_shots_report_empty_interval_including_after_eof(tmp_path, start, end):
+    path = write_vfr(tmp_path / 'empty-range.mp4')
+    sampled = iter_shot_frames(path, [dict(start=0., end=.04, duration=.04),
+                                      dict(start=start, end=end, duration=end - start)])
+    assert [f['timestamp'] for f in next(sampled)[2]] == [0.]
+    with pytest.raises(RuntimeError, match='范围.*没有可解码帧'):
+        next(sampled)
+
+
+@pytest.mark.parametrize('fps,origin', [(24, 0), (1, 10)])
+def test_open_gop_ranges_keep_leading_b_frames_at_a_nonzero_seek(tmp_path, fps, origin):
+    path = tmp_path / 'open-gop.mp4'
+    with av.open(str(path), 'w') as output:
+        stream = output.add_stream('libx264', rate=fps)
+        stream.width, stream.height, stream.pix_fmt = 128, 72, 'yuv420p'
+        stream.options = {'x264-params': 'open-gop=1:keyint=12:min-keyint=12:scenecut=0:bframes=3:b-adapt=0'}
+        random = np.random.default_rng(24)
+        for index in range(36):
+            image = random.integers(0, 256, (72, 128, 3), np.uint8)
+            frame = av.VideoFrame.from_ndarray(image, format='bgr24')
+            frame.pts, frame.time_base = origin * fps + index, Fraction(1, fps)
+            for packet in stream.encode(frame):
+                output.mux(packet)
+        for packet in stream.encode():
+            output.mux(packet)
+
+    with av.open(str(path)) as video:
+        stream = video.streams.video[0]
+        reference = {relative_frame_time(stream, f.pts, f.time_base): f.to_ndarray(format='bgr24')
+                     for f in video.decode(stream)}
+    for begin, finish, selected in [(10, 13, [11, 12]), (21, 25, [22, 23, 24])]:
+        start, end = begin / fps, finish / fps
+        shot = dict(start=start, end=end, duration=end - start)
+        expected = [i / fps for i in selected]
+        individual = sample_frames(path, start, end)
+        (_, _, batch), = iter_shot_frames(path, [shot])
+        for frames in (individual, batch):
+            assert [f['timestamp'] for f in frames] == expected
+            for f in frames:
+                np.testing.assert_array_equal(f['image'], reference[f['timestamp']])
 
 
 @pytest.mark.parametrize('start,end,count', [(0, 0, 1), (-1, 1, 1), (1, 0, 1),

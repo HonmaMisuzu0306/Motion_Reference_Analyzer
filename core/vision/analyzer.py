@@ -1,4 +1,5 @@
 import logging
+from itertools import batched, groupby
 from pathlib import Path
 
 from schemas.shot import Shot
@@ -7,6 +8,7 @@ from vision.cache import VisionCache
 from vision.mock import MockVisionProvider
 from vision.prompts import PROMPT_VERSION
 from vision.provider import ShotContext, VisionProvider
+from vision.static_frames import analyze_static_group
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +106,26 @@ class ShotAnalyzer:
             )
 
         return result
+
+    def analyze_project(self, shots: list[Shot], project_dir: Path, video_filename: str,
+                        source_hash: str, static_model_info: dict, static_batch_size: int):
+        """Yield results in timeline order; temporal shots interrupt a static batch."""
+        size = static_batch_size if callable(getattr(self.provider, 'analyze_static_batch', None)) else 1
+        for single_frame, run in groupby(shots, key=lambda shot: len(shot.frames) == 1):
+            if single_frame:
+                for group in batched(run, size):
+                    results = analyze_static_group(self.provider, self.cache, group, project_dir,
+                                                   source_hash, static_model_info)
+                    for shot in group:
+                        analysis, provenance = results[shot.shot_id]
+                        yield shot, analysis, provenance
+            else:
+                for shot in run:
+                    try:
+                        analysis = self.analyze(shot, project_dir, video_filename)
+                    except Exception as exc:
+                        analysis = VisionAnalysis(analysis_error=str(exc) or type(exc).__name__)
+                    yield shot, analysis, {'prompt_version': PROMPT_VERSION}
 
 
 def update_shot_with_analysis(

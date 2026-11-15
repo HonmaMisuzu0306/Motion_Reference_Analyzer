@@ -153,3 +153,116 @@ def test_truncated_generation_is_explicit_even_with_parseable_json(tmp_path, typ
                 shot_id="shot", start_time=0, end_time=1, frame_count=1,
             ))
     assert result.analysis_error and "length" in result.analysis_error
+
+
+def test_static_batch_keeps_only_complete_unambiguous_results_by_id(tmp_path):
+    ids = ['shot_a', 'shot_b', 'shot_c', 'shot_d']
+    items = []
+    for index, shot_id in enumerate(ids):
+        path = tmp_path / (shot_id + '.jpg')
+        Image.new('RGB', (40, 40), (index * 60, 20, 30)).save(path)
+        items.append((shot_id, path))
+
+    def entry(shot_id, description):
+        result = StaticVisionAnalysis()
+        result.observations.composition = description
+        return {'shot_id': shot_id, 'analysis': result.model_dump(exclude={'analysis_error'})}
+
+    responses = [
+        [entry('shot_d', '蓝色人像'), entry('shot_b', '另一结果'), entry('extra', '错误 ID'),
+         entry('shot_a', ''), entry('shot_c', '红色文字'), {'shot_id': 'shot_b', 'analysis': {}}],
+        [entry('shot_x', '错误 ID'), {'shot_id': [], 'analysis': {}},
+         {'shot_id': 'shot_a', 'analysis': {'observations': {'composition': '缺少字段'}}},
+         {'shot_id': 'shot_d', 'analysis': {**entry('shot_d', '字段越界')['analysis'], 'motion': {}}},
+         {'shot_id': 'shot_b', 'analysis': {**entry('shot_b', '缺少观察')['analysis'], 'observations': {}}},
+         {'shot_id': 'shot_c', 'analysis': {**entry('shot_c', '保留其余合法字段')['analysis'],
+                                            'ae_hypothesis': {'notes': '缺少布局和色彩等静态字段'}}},
+         {'analysis': entry('shot_c', '缺少 ID')['analysis']}],
+    ]
+    payloads = []
+
+    def respond(request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={'message': {'content': json.dumps({'results': responses.pop(0)})},
+                                         'done_reason': 'stop'})
+
+    provider = QwenVisionProvider(num_ctx=8192, num_predict=512)
+    provider._client.close()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        results = provider.analyze_static_batch(items)
+        assert {key: value.observations.composition for key, value in results.items()} == {
+            'shot_c': '红色文字', 'shot_d': '蓝色人像'}
+        assert provider.analyze_static_batch(items) == {}
+    payload = payloads[0]
+    assert payload['options']['num_ctx'] == 8192 and payload['options']['num_predict'] == 512
+    assert '不要把不同图片看作连续帧' in payload['messages'][0]['content']
+    for message, (shot_id, path) in zip(payload['messages'][1:-1], items, strict=True):
+        assert shot_id in message['content']
+        assert message['images'] == [provider._encode_image(path)]
+    assert payload['format']['properties']['results']['maxItems'] == 4
+    assert '"motion"' not in json.dumps(payload['format'])
+
+
+def test_static_batch_honors_image_budget_and_leaves_truncated_retry_to_single_calls(tmp_path):
+    image = tmp_path / 'full-hd.jpg'
+    Image.new('RGB', (1920, 1080)).save(image)
+    items = [(f'shot_{index}', image) for index in range(4)]
+    requests = []
+
+    def truncated(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={'message': {'content': '{}'}, 'done_reason': 'length'})
+
+    with httpx.Client(transport=httpx.MockTransport(truncated)) as client:
+        for provider in [QwenVisionProvider(num_ctx=8192), QwenVisionProvider()]:
+            provider._client.close()
+            provider._client = client
+            assert provider.analyze_static_batch(items) == {}
+            assert provider.analyze_static_batch(items + [('fifth', image)]) == {}
+            assert provider.analyze_static_batch([items[0], items[0]]) == {}
+    assert len(requests) == 1
+    assert requests[0]['options']['num_ctx'] == 16384
+
+
+def test_static_single_cannot_turn_a_partial_successful_reply_into_a_complete_observation(tmp_path):
+    image = tmp_path / 'frame.jpg'
+    Image.new('RGB', (40, 40)).save(image)
+    unknown = StaticVisionAnalysis().model_dump(exclude={'analysis_error'})
+    replies = [{}, {**unknown, 'observations': {}}, {**unknown, 'ae_hypothesis': {'notes': '仅备注'}}, unknown]
+
+    def respond(request):
+        return httpx.Response(200, json={'message': {'content': json.dumps(replies.pop(0))}, 'done_reason': 'stop'})
+
+    provider = QwenVisionProvider()
+    provider._client.close()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        for _ in range(3):
+            assert provider.analyze_static_frame(image, {}).analysis_error
+        assert provider.analyze_static_frame(image, {}) == StaticVisionAnalysis()
+
+
+def test_static_batch_retries_copied_descriptions_only_when_the_images_differ(tmp_path):
+    red = tmp_path / 'red.jpg'
+    blue = tmp_path / 'blue.jpg'
+    same_blue = tmp_path / 'same-blue.jpg'
+    Image.new('RGB', (40, 40), 'red').save(red)
+    Image.new('RGB', (40, 40), 'blue').save(blue)
+    same_blue.write_bytes(blue.read_bytes())
+    items = [('a', red), ('b', blue), ('c', blue), ('d', same_blue)]
+    provider = QwenVisionProvider()
+    provider._client.close()
+
+    def respond(request):
+        rows = []
+        for shot_id, _ in reversed(items):
+            value = StaticVisionAnalysis()
+            value.observations.composition = '互相照抄的描述' if shot_id in ('a', 'b') else '相同蓝色画面'
+            rows.append({'shot_id': shot_id, 'analysis': value.model_dump()})
+        return httpx.Response(200, json={'message': {'content': json.dumps({'results': rows})},
+                                         'done_reason': 'stop'})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        assert set(provider.analyze_static_batch(items)) == {'c', 'd'}

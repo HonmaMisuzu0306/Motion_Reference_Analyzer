@@ -33,7 +33,8 @@ def _cache_root(snapshot, versions):
                 'start': snapshot.request.start, 'end': snapshot.request.end,
                 'versions': versions, 'sampling': 'actual-pts-half-open-v1'}
     identity['model_identity'] = snapshot.model_identity
-    identity['config'] = snapshot.config.model_dump(mode='json')
+    # Whole-video batch size is not an input to an independent selection.
+    identity['config'] = snapshot.config.model_dump(mode='json', exclude={'vision_static_batch_size'})
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     root = Path(snapshot.config.vision_cache_dir) / 'selection' / digest
     root.mkdir(parents=True, exist_ok=True)
@@ -102,18 +103,12 @@ def run_selection(snapshot: JobSnapshot, report) -> dict:
         result['time'] = frame.identity.model_dump()
         report('vision', 0, 1, '分析静态构图与可见效果')
         cached_file = cache_root / 'static.json'
-        analysis = None
-        try:
-            analysis = StaticVisionAnalysis.model_validate_json(cached_file.read_text(encoding='utf-8'))
-            if analysis.analysis_error:
-                analysis = None
-        except (OSError, ValueError):
-            pass
+        analysis = VisionCache.read_static(cached_file)
         if analysis is None:
             analysis = provider.analyze_static_frame(image, result['time'])
             if not analysis.analysis_error:
                 try:
-                    cached_file.write_text(analysis.model_dump_json(), encoding='utf-8')
+                    VisionCache.write_static(cached_file, analysis)
                 except OSError:
                     warnings.append('缓存写入失败，分析结果仍可保存')
         if analysis.analysis_error:

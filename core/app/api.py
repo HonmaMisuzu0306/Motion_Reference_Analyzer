@@ -48,8 +48,8 @@ from schemas import (
     VideoInfo,
 )
 from schemas.audio import AudioAnalysis
-from selection.static import STATIC_PROMPT_VERSION, StaticVisionAnalysis, static_recipe
-from video.frame_sampler import create_contact_sheet, sample_frames
+from selection.static import StaticVisionAnalysis, static_recipe
+from video.frame_sampler import create_contact_sheet, iter_shot_frames
 from video.metadata import read_video_metadata
 from video.playback import PlaybackSourceChanged, open_playback
 from video.scene_detect import detect_scenes
@@ -290,11 +290,15 @@ def analyze_video(req: AnalyzeRequest | None = None):
         # orientation support. Refresh the private candidate after source verification.
         if candidate.library_project_id:
             candidate.video = VideoInfo(**read_video_metadata(video_path))
+        model_digest = None
         if not basic and config.vision_provider != 'mock':
             from models.ollama import OllamaInspector
             models=OllamaInspector(config.qwen_api_base).inspect()
-            if not any(m['id']==config.qwen_model_id and m['vision'] for m in models['models']):
+            selected_model = next((m for m in models['models']
+                                   if m['id'] == config.qwen_model_id and m['vision']), None)
+            if selected_model is None:
                 raise HTTPException(409,'视觉模型未就绪，请在模型页配置，或选择基础分析')
+            model_digest = selected_model.get('digest')
         # Each run owns its assets; archived ranges/versions must keep their frames.
         candidate.assets_dir = str((OUTPUT_DIR / candidate.project_name /
                                          'runs' / uuid4().hex).resolve())
@@ -310,15 +314,10 @@ def analyze_video(req: AnalyzeRequest | None = None):
         shots = []
         static_analyses = {}
 
-        for meta in shots_meta:
+        for meta, frame_count, sampled in iter_shot_frames(video_path, shots_meta):
             shot_id = meta["shot_id"]
             shot_dir = project_dir / "shots" / shot_id
             shot_dir.mkdir(parents=True, exist_ok=True)
-
-            duration = meta["duration"]
-            frame_count = 5 if duration > 5.0 else 3
-
-            sampled = sample_frames(video_path, meta["start"], meta["end"], count=frame_count)
 
             frame_files = []
             frames = []
@@ -364,6 +363,7 @@ def analyze_video(req: AnalyzeRequest | None = None):
             tracker.start_stage("vision_analysis", "正在运行 AI 视觉分析")
             provider = create_vision_provider(config)
             model_info = provider.get_model_info()
+            static_model_info = {**model_info, 'digest': model_digest} if model_digest else model_info
             model_label = model_info.get("model_id", "AI 模型")
             cache = VisionCache(config.vision_cache_dir)
             analyzer = ShotAnalyzer(
@@ -372,18 +372,13 @@ def analyze_video(req: AnalyzeRequest | None = None):
                 max_retries=config.vision_max_retries,
             )
 
-            for idx, shot in enumerate(candidate.shots, start=1):
+            analyses = analyzer.analyze_project(candidate.shots, project_dir, candidate.video.filename,
+                                                source_hash, static_model_info, config.vision_static_batch_size)
+            for idx, (shot, analysis, provenance) in enumerate(analyses, start=1):
                 try:
                     if len(shot.frames) == 1:
-                        shot.provider_versions['vision'] = {**model_info, 'analysis_mode': 'static_frame',
-                                                            'prompt_version': STATIC_PROMPT_VERSION}
-                        analysis = provider.analyze_static_frame(project_dir / 'shots' / shot.shot_id / shot.frames[0],
-                            {'source_hash': source_hash, 'actual_time': shot.frame_timestamps[0],
-                             'time_origin': 'source_video_seconds', 'shot_id': shot.shot_id})
-                        analysis = StaticVisionAnalysis.model_validate(analysis)
-                    else:
-                        analysis = analyzer.analyze(
-                            shot, project_dir, video_filename=candidate.video.filename)
+                        shot.provider_versions['vision'] = {
+                            **static_model_info, 'analysis_mode': 'static_frame', **provenance}
                     if analysis.analysis_error:
                         raise RuntimeError(analysis.analysis_error)
                     if len(shot.frames) == 1:

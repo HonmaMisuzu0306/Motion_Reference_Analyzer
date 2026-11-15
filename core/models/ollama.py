@@ -21,6 +21,8 @@ class OllamaInspector:
                 for item in tags.json()["models"]:
                     name = item.get("name") or item["model"]
                     row = {"id": name, "size": item.get("size"), "vision": False, "error": ""}
+                    if item.get("digest"):
+                        row["digest"] = item["digest"]
                     try:
                         response = client.post("/api/show", json={"model": name})
                         response.raise_for_status()

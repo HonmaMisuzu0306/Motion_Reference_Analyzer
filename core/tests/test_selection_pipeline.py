@@ -7,6 +7,7 @@ from selection.pipeline import run_selection
 from selection.static import StaticVisionAnalysis
 from tests.test_audio import write_av_video
 from vision.analyzer import ShotAnalyzer
+from vision.mock import MockVisionProvider
 
 
 def snapshot(tmp_path, path, request):
@@ -14,6 +15,20 @@ def snapshot(tmp_path, path, request):
                        vision_cache_dir=tmp_path / 'cache', ocr_cache_dir=tmp_path / 'ocr',
                        typography_cache_dir=tmp_path / 'typography')
     return JobSnapshot(1, path, locate_frame(path, 0).identity.source_hash, request, config, 'record', tmp_path / 'assets')
+
+
+def test_whole_video_batch_size_does_not_invalidate_an_independent_selection(tmp_path, monkeypatch):
+    path = write_av_video(tmp_path / 'source.mp4', duration=1)
+    request = SelectionRequest(kind='frame', frame=locate_frame(path, .1).identity, preview_token='bound')
+    job = snapshot(tmp_path, path, request)
+    before = run_selection(job, lambda *args: None)
+    job.config.vision_static_batch_size = 4
+
+    def unexpected(*args):
+        raise AssertionError('the previously verified selection should still be cached')
+
+    monkeypatch.setattr(MockVisionProvider, 'analyze_static_frame', unexpected)
+    assert run_selection(job, lambda *args: None)['frame'] == before['frame']
 
 
 def test_static_frame_has_exact_evidence_and_no_temporal_conclusions(tmp_path, monkeypatch):

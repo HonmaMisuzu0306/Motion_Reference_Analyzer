@@ -23,7 +23,7 @@ def test_inspection_is_read_only_and_rejects_non_vision():
                 json={
                     "models": [
                         {"name": "text-only", "size": 20},
-                        {"name": "qwen3-vl:4b", "size": 30},
+                        {"name": "qwen3-vl:4b", "size": 30, "digest": "revision-a"},
                     ]
                 },
             )
@@ -37,6 +37,7 @@ def test_inspection_is_read_only_and_rejects_non_vision():
     assert result["connected"]
     assert not result["models"][0]["vision"]
     assert result["models"][1]["vision"]
+    assert result["models"][1]["digest"] == "revision-a"
     assert set(seen) == {"/api/tags", "/api/show"}
 
 
