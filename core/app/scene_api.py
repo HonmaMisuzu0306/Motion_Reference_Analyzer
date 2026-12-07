@@ -30,6 +30,7 @@ from video.playback_file import (
 )
 from video.scene_detect import detect_scene_index as detect_scenes
 from video.scene_detect import scene_ranges
+from video.scene_dino import dino_session
 from video.scene_features import SCENE_DETECT_VERSION
 
 router = APIRouter()
@@ -189,7 +190,8 @@ def _index(path, file, digest, check_source):
 @router.get('/video/scene-index')
 def scene_index(identity: str):
     with _source(identity) as (file, digest, check_source):
-        path = get_runtime_paths().cache / 'scene-index' / SCENE_DETECT_VERSION / f'{digest}.json'
+        version = SCENE_DETECT_VERSION if dino_session() is not None else f'{SCENE_DETECT_VERSION}-fallback'
+        path = get_runtime_paths().cache / 'scene-index' / version / f'{digest}.json'
         scenes = _shared(('index', path), lambda: _index(path, file, digest, check_source))
         # Even a Matroska file without stream duration now has a known picture end.
         _shared(('duration', digest), lambda: scenes[-1]['end'])

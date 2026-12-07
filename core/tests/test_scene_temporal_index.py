@@ -14,7 +14,6 @@ from selection.media import detect_range_scenes
 from selection.models import SelectionRequest
 from selection.pipeline import run_selection
 from tests.test_scene_browsing import import_video, index
-from tests.test_scene_light_transition import light_field, overlay
 from tests.test_scene_motion import FPS, texture, write_frames
 from tests.test_scene_transition_profile import linear_blend
 from tests.test_selection_pipeline import snapshot
@@ -57,15 +56,9 @@ def test_same_content_nonlinear_exposure_flash_does_not_create_shots(tmp_path):
     assert len(events) == 1 and events[0]['kind'] == 'flash' and events[0]['cut'] is None
 
 
-@pytest.mark.parametrize('example', ['light', 'mixed'])
-def test_scene_index_returns_the_same_interval_shape_for_varied_effects(tmp_path, example):
+def test_scene_index_returns_transition_interval_for_linear_light_dissolve(tmp_path):
     a, b = texture(), texture(76)
-    if example == 'mixed':
-        frames = [linear_blend(a, b, alpha) for alpha in (.15, .25, .40, .55, .70, .82, .92)]
-    else:
-        field = light_field(a)
-        levels = (.2, .45, .75, 1, .75, .45, .2)
-        frames = [overlay(a if i <= 3 else b, field, value, 'screen') for i, value in enumerate(levels)]
+    frames = [linear_blend(a, b, alpha) for alpha in (.15, .25, .40, .55, .70, .82, .92)]
     path = write_frames(tmp_path / 'example.mp4', [a] * 12 + frames + [b] * 12)
     events = []
     scenes = detect_scenes(path, transition_events=events)

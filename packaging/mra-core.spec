@@ -15,7 +15,7 @@ for dependency in ['imagesize', 'opencv-contrib-python', 'pyclipper',
                    'pypdfium2', 'python-bidi', 'shapely']:
     datas += copy_metadata(dependency)
 # Package resources only: never collect user's HOME/cache or project output.
-for package in ['paddle', 'paddleocr', 'paddlex', 'av', 'numba', 'llvmlite', 'scenedetect']:
+for package in ['paddle', 'paddleocr', 'paddlex', 'av', 'numba', 'llvmlite']:
     d, b, h = collect_all(package)
     datas += [(source, destination) for source, destination in d
               if not any(part.lower() in {'test','tests','__pycache__'} for part in Path(source).parts)]

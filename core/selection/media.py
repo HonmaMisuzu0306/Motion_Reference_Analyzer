@@ -1,5 +1,4 @@
 """Local decoding; every observation is inside the requested half-open range."""
-from concurrent.futures import ThreadPoolExecutor
 from importlib.metadata import version
 from pathlib import Path
 
@@ -11,8 +10,7 @@ from schemas.audio import AudioAnalysis, AudioPoint
 from selection.blend import BlendSamples
 from selection.frames import iter_range_frames
 from selection.models import ResolvedFrame
-from video.scene_detect import SceneEventReview
-from video.scene_features import SceneBoundaryDetector
+from video.scene_detect import SceneEventReview, create_scene_detector
 from video.timing import video_origin
 
 
@@ -22,21 +20,21 @@ def detect_range_scenes(path: Path, start: float, end: float,
                         panel_events: list[dict] | None = None) -> list[TimeRange]:
     cuts, found = [start], False
     review = SceneEventReview() if transition_events is not None or panel_events is not None else None
-    with ThreadPoolExecutor(max_workers=2) as resize_pool:
-        detector = SceneBoundaryDetector(resize_pool=resize_pool)
-        for frame in iter_range_frames(path, start, end):
-            found = True
-            cuts.extend(detector.push(frame.identity.actual_time, frame.image))
-            if review is not None:
-                review.push(frame.identity.actual_time, frame.image)
-            if blend is not None and (review is not None or len(cuts) == 1 or (review_boundary and len(cuts) == 2)):
-                if frame.supports_sdr_blend:
-                    blend.add(frame.identity.actual_time, frame.image)
-                else:
-                    blend.skip_message = '素材含超出当前 SDR 测量范围的色彩标记。请使用经过确认的 SDR 转换副本测量叠化。'
-        if not found:
-            raise ValueError('选区中没有可解码帧')
-        cuts.extend(detector.finish())
+    detector = create_scene_detector()
+    for frame in iter_range_frames(path, start, end):
+        found = True
+        time = frame.identity.actual_time
+        cuts.extend(detector.push(time, frame.image))
+        if review is not None:
+            review.push(time, frame.image)
+        if blend is not None and (review is not None or len(cuts) == 1 or (review_boundary and len(cuts) == 2)):
+            if frame.supports_sdr_blend:
+                blend.add(time, frame.image)
+            else:
+                blend.skip_message = '素材含超出当前 SDR 测量范围的色彩标记。请使用经过确认的 SDR 转换副本测量叠化。'
+    if not found:
+        raise ValueError('选区中没有可解码帧')
+    cuts.extend(detector.finish())
     if review is not None:
         cuts, events, panels = review.finish(cuts, end)
         if transition_events is not None:

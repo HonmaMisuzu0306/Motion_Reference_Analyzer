@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -26,20 +27,27 @@ def test_owned_backend_dynamic_port_and_identity(tmp_path):
         stderr=subprocess.PIPE,
         text=True,
     )
+    server_pid = process.pid
     try:
         line = process.stdout.readline()
         assert line.startswith("MRA_READY "), (
             process.stderr.read() if process.poll() is not None else line
         )
         ready = json.loads(line.removeprefix("MRA_READY "))
+        server_pid = ready["pid"]
         assert ready["instance_id"] == "test-owned"
         assert ready["product"] == "mra" and ready["version"] == "1.10.2"
         response = httpx.get(f"http://127.0.0.1:{ready['port']}/health", trust_env=False)
         assert response.json() == {**ready, "status": "ok"}
         assert ready["pid"] > 0
     finally:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True)
-        else:
-            process.terminate()
+        if process.poll() is None:
+            if os.name == "nt" and server_pid != process.pid:
+                # Windows venv launchers can have a separate Python server process.
+                try:
+                    os.kill(server_pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            else:
+                process.terminate()
         process.wait(timeout=15)

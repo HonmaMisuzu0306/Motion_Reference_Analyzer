@@ -10,8 +10,6 @@ from math import isfinite
 import cv2
 import numpy as np
 
-from video.scene_camera_transition import camera_transition
-from video.scene_light_transition import light_transition
 from video.scene_transition_profile import has_blended_transition
 
 _SIZE = 32
@@ -145,7 +143,7 @@ def _boundary_evidence(images):
     if exposure is not None and exposure <= 4:
         return None
     if (_fade(images) or _progress(images, a, b) is not None or _wipe(images, a, b)
-            or has_blended_transition(images) or light_transition(images) or camera_transition(images)):
+            or has_blended_transition(images)):
         return 'transition'
     return None
 

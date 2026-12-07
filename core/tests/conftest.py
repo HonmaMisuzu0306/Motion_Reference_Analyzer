@@ -43,3 +43,9 @@ def isolated_library(tmp_path, monkeypatch):
     api.reset_project_state()
     reset_config()
     set_db_path(previous)
+
+
+@pytest.fixture(autouse=True)
+def scene_engine_without_local_model(monkeypatch):
+    """Synthetic backend tests must give the same results on machines without the model."""
+    monkeypatch.setenv('MRA_SCENE_ENGINE', 'fallback')

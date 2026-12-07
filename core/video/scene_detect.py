@@ -1,16 +1,22 @@
 from bisect import bisect_right
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, BinaryIO
 
 import av
 
 from video.orientation import display_bgr
+from video.scene_dino import DinoSceneDetector, dino_session
 from video.scene_features import SCENE_CUT_THRESHOLD, SceneBoundaryDetector
 from video.scene_panel_events import PanelReplacementDetector
 from video.scene_transitions import TransitionReview
 from video.timing import picture_end, relative_frame_time
+
+
+def create_scene_detector(threshold: float = SCENE_CUT_THRESHOLD) -> DinoSceneDetector | SceneBoundaryDetector:
+    # The public RGB threshold belongs to the lightweight detector.
+    session = dino_session() if threshold == SCENE_CUT_THRESHOLD else None
+    return DinoSceneDetector(session) if session is not None else SceneBoundaryDetector(threshold)
 
 
 class SceneEventReview:
@@ -47,15 +53,13 @@ def detect_scenes(
     check_current: Callable[[], None] | None = None,
     transition_events: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """结合空间变化、连续平移与闪光证据检测硬切，默认保留快速剪辑。"""
+    """检测硬切，并按需复核转场区间和局部换画。"""
     if isinstance(video_path, (str, Path)):
         if not Path(video_path).exists():
             raise FileNotFoundError(f"视频文件不存在: {video_path}")
         video_path = str(video_path)
 
     cuts = [0.0]
-    resize_pool = ThreadPoolExecutor(max_workers=2)
-    detector = SceneBoundaryDetector(threshold, resize_pool=resize_pool)
     review = SceneEventReview() if transition_events is not None else None
 
     def publish(times):
@@ -63,9 +67,14 @@ def detect_scenes(
             if timestamp > cuts[-1] and timestamp - cuts[-1] >= min_shot_duration:
                 cuts.append(timestamp)
 
-    with resize_pool, av.open(video_path) as container:
+    with av.open(video_path) as container:
         if not container.streams.video:
             raise ValueError('未找到视频画面')
+        if check_current is not None:
+            check_current()
+        detector = create_scene_detector(threshold)
+        if check_current is not None:
+            check_current()
         video_stream = container.streams.video[0]
         time_base = video_stream.time_base
         duration = float(video_stream.duration * time_base) if video_stream.duration is not None else 0.0

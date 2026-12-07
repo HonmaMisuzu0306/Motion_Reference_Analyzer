@@ -1,5 +1,4 @@
 """Encoded adversarial cuts distinguish continuous motion, flashes and short edits."""
-from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
 import av
@@ -8,9 +7,8 @@ import numpy as np
 import pytest
 
 from selection.media import detect_range_scenes
-from video import scene_features
 from video.scene_detect import detect_scene_index, detect_scenes
-from video.scene_features import SceneBoundaryDetector
+from video.scene_features import SceneBoundaryDetector, frame_signature
 
 FPS = 24
 
@@ -21,15 +19,10 @@ def texture(seed=41, width=192, height=128):
     return cv2.resize(blocks, (width, height), interpolation=cv2.INTER_NEAREST)
 
 
-def test_hd_cut_and_flash_descriptors_keep_native_pixel_rounding():
-    # Rebinning the uint8 detail thumbnail yields different values near both
-    # the hard-cut score and the near-uniform flash threshold.
+def test_hd_signature_uses_original_pixels():
     pixels = np.random.default_rng(41).integers(74, 76, (721, 1281, 3), dtype=np.uint8)
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        frame = scene_features._describe(.25, pixels, workers)
-    for observed, edge in ((frame.signature, 16), (frame.rgb, 64), (frame.detail, 256)):
-        native = cv2.resize(pixels, (edge, edge), interpolation=cv2.INTER_AREA)
-        np.testing.assert_array_equal(observed, native)
+    native = cv2.resize(pixels, (16, 16), interpolation=cv2.INTER_AREA)
+    np.testing.assert_array_equal(frame_signature(pixels), native)
 
 
 def write_frames(path, frames, origin=0):
@@ -54,7 +47,7 @@ def cuts(path, duration):
 
 
 @pytest.mark.parametrize('size', [(192, 128), (16, 16)])
-def test_cross_content_cut_survives_motion_filter(tmp_path, size):
+def test_cross_content_cut_at_multiple_sizes(tmp_path, size):
     a, b = [texture(seed, *size) for seed in (41, 76)]
     path = write_frames(tmp_path / 'content.mp4', [a] * 24 + [b] * 24)
     for result in cuts(path, 2):
@@ -68,31 +61,6 @@ def test_single_white_black_or_colored_flash_does_not_split_scene(tmp_path, colo
     path = write_frames(tmp_path / 'flash.mp4', [a] * 24 + [flash] + [a] * 23)
     for result in cuts(path, 2):
         assert result == []
-
-
-@pytest.mark.parametrize(('overlay_art', 'hold', 'expected'), [
-    ('same', 1, [12]),
-    ('different', 1, [12, 13, 14]),
-    ('new_subject', 1, [12, 13, 14]),
-    ('same', 2, [12, 13, 15]),
-])
-def test_textured_light_flash_after_cut_preserves_bright_inserts(tmp_path, overlay_art, hold, expected):
-    before = cv2.addWeighted(texture(76), .12, np.full((128, 192, 3), 255, np.uint8), .88, 0)
-    after = (texture() * .55).astype(np.uint8)
-    lit = (texture(91) * .55).astype(np.uint8) if overlay_art == 'different' else after
-    field = np.array([.76, .66, .60], np.float32)
-    bright = (lit + (255 - lit) * field).astype(np.uint8)
-    if overlay_art == 'new_subject':
-        cv2.circle(bright, (100, 66), 28, (150, 240, 200), -1)
-    # The unchanged black bars keep the flash from being an almost uniform frame.
-    for image in (before, after, bright):
-        image[:12] = image[-12:] = 0
-    frames = [before] * 12 + [after] + [bright] * hold + [after] * 12
-    path = write_frames(tmp_path / 'textured-flash.mp4', frames)
-    expected_times = [i / FPS for i in expected]
-    assert [shot['start'] for shot in detect_scene_index(path)[1:]] == pytest.approx(expected_times)
-    selected = detect_range_scenes(path, 0, len(frames) / FPS, transition_events=[])
-    assert [shot.start for shot in selected[1:]] == pytest.approx(expected_times)
 
 
 @pytest.mark.parametrize('origin', [0, 10])
@@ -146,7 +114,7 @@ def test_flash_between_different_scenes_marks_first_observable_change(tmp_path, 
     assert [(shot.start, shot.end) for shot in selected] == [(.75, 1), (1, 1.25)]
 
 
-def test_isolated_crop_jump_is_not_accepted_as_continuous_pan(tmp_path):
+def test_isolated_crop_jump_counts_as_cut(tmp_path):
     a = texture()
     b = np.roll(a, 8, axis=1)
     path = write_frames(tmp_path / 'crop-cut.mp4', [a] * 24 + [b] * 24)
@@ -180,15 +148,21 @@ def test_single_frame_range_does_not_invent_an_internal_cut(tmp_path):
     assert [(shot.start, shot.end) for shot in selected] == [(0, 1 / FPS)]
 
 
-def test_fast_gradual_transition_is_not_a_series_of_hard_cuts(tmp_path):
-    a, b = texture(), texture(76)
+def test_fast_dissolve_has_one_reviewed_cut_in_both_entry_points(tmp_path):
+    y, x = np.indices((128, 192))
+    a = np.stack((x // 2, x // 4, 230 - x // 2), axis=2).astype(np.uint8)
+    b = np.stack((230 - y // 2, y // 3, y // 2), axis=2).astype(np.uint8)
     frames = [a] * 12
     frames += [cv2.addWeighted(a, 1 - alpha, b, alpha, 0)
                for alpha in [.2, .4, .6, .8]]
     frames += [b] * 12
     path = write_frames(tmp_path / 'fast-dissolve.mp4', frames)
-    for result in cuts(path, len(frames) / FPS):
-        assert result == []
+    full = detect_scene_index(path)
+    events = []
+    selected = detect_range_scenes(path, 0, len(frames) / FPS, transition_events=events)
+    assert [shot['start'] for shot in full] == [0, 14 / FPS]
+    assert [shot.start for shot in selected] == [0, 14 / FPS]
+    assert events == [full[1]['transition_in']]
 
 
 def test_repeated_two_frame_edits_keep_both_boundaries(tmp_path):
@@ -216,7 +190,7 @@ def test_one_frame_montage_of_different_scenes_keeps_every_cut(tmp_path, insert_
         assert result == pytest.approx([i / FPS for i in range(12, 13 + insert_count)], abs=.001)
 
 
-def test_low_contrast_grayscale_layout_cut_survives_adaptive_filter(tmp_path):
+def test_low_contrast_grayscale_layout_cut(tmp_path):
     a = np.full((128, 192, 3), 60, np.uint8)
     b = a.copy()
     a[:, :96] = 100
@@ -236,48 +210,3 @@ def test_detector_rejects_non_monotonic_time_and_finishes_once():
     assert detector.finish() == []
     with pytest.raises(ValueError, match='结束'):
         detector.push(2, texture())
-
-
-def test_continuous_vfr_pan_uses_velocity_not_per_frame_displacement(tmp_path):
-    path = tmp_path / 'vfr-pan.mp4'
-    times = [0, .04, .16, .20, .32, .36, .48, .52]
-    world = texture(width=384)
-    with av.open(str(path), 'w') as output:
-        stream = output.add_stream('libx264', rate=25)
-        stream.width, stream.height, stream.pix_fmt = 192, 128, 'yuv420p'
-        stream.time_base = stream.codec_context.time_base = Fraction(1, 1000)
-        for timestamp in times:
-            offset = round(timestamp * 100)
-            frame = av.VideoFrame.from_ndarray(world[:, offset:offset + 192].copy(), format='bgr24')
-            frame.pts, frame.time_base = round(timestamp * 1000), Fraction(1, 1000)
-            for packet in stream.encode(frame):
-                output.mux(packet)
-        for packet in stream.encode():
-            output.mux(packet)
-    assert len(detect_scenes(path)) == 1
-    assert len(detect_range_scenes(path, 0, .56)) == 1
-
-
-def test_low_change_sequence_never_estimates_motion(monkeypatch):
-    monkeypatch.setattr(scene_features, '_motion', lambda *_: pytest.fail('unexpected motion estimation'))
-    detector = SceneBoundaryDetector()
-    a = texture()
-    for i in range(240):
-        assert detector.push(i / FPS, a + i % 3) == []
-    assert detector.finish() == []
-
-
-@pytest.mark.parametrize('levels', [[0, 2, 40], [0, 40, 42]])
-def test_low_change_neighbor_can_confirm_candidate_in_either_direction(monkeypatch, levels):
-    calls = []
-
-    def unit_motion(before, current):
-        calls.append((before.time, current.time))
-        return scene_features._Motion(np.ones((5, 2)), current.time - before.time)
-
-    monkeypatch.setattr(scene_features, '_motion', unit_motion)
-    detector = SceneBoundaryDetector()
-    for i, level in enumerate(levels):
-        assert detector.push(i, np.full((64, 64, 3), level, dtype=np.uint8)) == []
-    assert detector.finish() == []
-    assert sorted(calls) == [(0, 1), (1, 2)]
