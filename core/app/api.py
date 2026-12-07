@@ -55,7 +55,7 @@ from selection.static import StaticVisionAnalysis, static_recipe
 from video.frame_sampler import create_contact_sheet, iter_shot_frames
 from video.metadata import read_video_metadata
 from video.playback import PlaybackSourceChanged, open_playback
-from video.scene_detect import detect_scenes
+from video.scene_detect import detect_scene_index as detect_scenes
 from video.scene_features import SCENE_DETECT_VERSION
 from vision.analyzer import ShotAnalyzer, update_shot_with_analysis
 from vision.cache import VisionCache
@@ -353,6 +353,9 @@ def analyze_video(req: AnalyzeRequest | None = None):
                 frame_timestamps=[frame['timestamp'] for frame in sampled],
                 pipeline_version='mra-pipeline-v6-spatial-evidence',
                 provider_versions={'video_clock': {'version': VIDEO_CLOCK_VERSION},
+                                   **({'scene_transition_in': meta['transition_in']}
+                                      if 'transition_in' in meta else {}),
+                                   **({'panel_events': meta['panel_events']} if 'panel_events' in meta else {}),
                                    'representative_frames': {'strategy': 'nearest-actual-pts-half-open-unique-v1',
                                                              'requested_count': frame_count},
                                    'scene_detection': {'version': SCENE_DETECT_VERSION},

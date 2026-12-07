@@ -36,7 +36,7 @@ CORE = Path(__file__).resolve().parents[1] / 'core'
 if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
 
-from benchmark_scenes import generate_case, match_cuts
+from benchmark_scenes import file_hash, generate_case, score_windows
 from video.scene_detect import detect_scenes
 from video.scene_features import SCENE_DETECT_VERSION
 from video.timing import relative_frame_time
@@ -48,11 +48,6 @@ WEIGHT_SHA256 = {
     'variables/variables.data-00000-of-00001': 'b8c9dc3eb807583e6215cabee9ca61737b3eb1bceff68418b43bf71459669367',
     'variables/variables.index': '8b99e28b4ad11372d9a1ad9703298c2e370df14859da4245fdbe818e92dd403f',
 }
-
-
-def file_hash(path):
-    with path.open('rb') as source:
-        return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
 def load_model(upstream, threads):
@@ -95,26 +90,6 @@ def decode_model_frames(path, threads):
     if not times or len(frames) != len(times) or any(a >= b for a, b in pairwise(times)):
         raise ValueError('Scoring requires video frames with strictly increasing presentation times.')
     return frames, times
-
-
-def score_windows(windows, predictions, times):
-    rows = []
-    for window in windows:
-        start, stop, truth = window['start'], window['stop'], window['cuts']
-        if (not isinstance(start, int) or not isinstance(stop, int) or not 0 <= start < stop <= len(times)
-                or truth != sorted(set(truth))
-                or any(not isinstance(i, int) or not max(1, start) <= i < stop for i in truth)):
-            raise ValueError(f'Invalid annotation window: {window}')
-        row = {**window, 'expected_seconds': [times[i] for i in truth]}
-        for detector, cuts in predictions.items():
-            found = [i for i in cuts if start <= i < stop]
-            metrics = {'frames': found}
-            for key, tolerance in [('exact', 0), ('within_one_frame', 1)]:
-                matches = match_cuts(truth, found, tolerance)
-                metrics[key] = {k: matches[k] for k in ('true_positives', 'false_positives', 'false_negatives')}
-            row[detector] = metrics
-        rows.append(row)
-    return rows
 
 
 def compare(case, model, threads):

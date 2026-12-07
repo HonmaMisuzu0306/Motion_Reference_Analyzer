@@ -1,20 +1,28 @@
-"""Reproducible hard-cut evaluation on encoded synthetic media, without user data.
+"""Evaluate scene boundaries with encoded synthetic cases or a local annotation manifest.
 
 Run from the repository root:
     python scripts/benchmark_scenes.py --output-dir work/scene-benchmark
+    python scripts/benchmark_scenes.py --manifest labels.json --output-dir results
 
-The output directory is required. It contains generated MP4s and report.json only;
-no project, model, cache or reference-library service is started.
+Manifest example:
+    [{"id":"clip","video":"local.mp4","sha256":"<full SHA-256>",
+      "split":"holdout","windows":[{"name":"insert","start":20,"stop":33,"cuts":[24,25]}]}]
+Paths are relative to the manifest or absolute. Use one split per source
+("development" by default, or "holdout"), with non-overlapping half-open windows.
+Cuts are zero-based indices of the first displayed frame of each new shot.
+Manifest mode writes only report.json and does not start any service or model.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import inspect
 import json
 import math
 import sys
 import time
 from fractions import Fraction
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +55,13 @@ CASE_DESCRIPTIONS = {
     'puppet_arm_on_twos': 'An illustrated arm bends at the shoulder, elbow and wrist, with each pose held twice.',
     'light_sweep': 'A soft light band travels across one continuously visible illustration.',
 }
+MATCH_TOLERANCES = {'exact': 0, 'within_one_frame': 1}
+COUNT_KEYS = ('true_positives', 'false_positives', 'false_negatives')
+
+
+def file_hash(path: Path) -> str:
+    with path.open('rb') as source:
+        return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
 def _times(values: list[float], name: str) -> list[float]:
@@ -108,6 +123,38 @@ def match_cuts(expected: list[float], detected: list[float], tolerance: float) -
             'matches': pairs, 'missed_cuts': missed, 'extra_cuts': extra,
             'mean_absolute_error_seconds': (
                 sum(abs(pair['error_seconds']) for pair in pairs) / len(pairs) if pairs else None)}
+
+
+def score_windows(windows, predictions, times, *, details=False):
+    """Score frame indices against half-open annotations using a decoded PTS clock."""
+    rows = []
+    for window in windows:
+        start, stop, truth = (window.get(key) for key in ('start', 'stop', 'cuts'))
+        if (type(start) is not int or type(stop) is not int or not 0 <= start < stop <= len(times)
+                or not isinstance(truth, list)
+                or any(type(i) is not int or not max(1, start) <= i < stop for i in truth)
+                or truth != sorted(set(truth))):
+            raise ValueError(f'Invalid annotation window: {window}')
+        row = {**window, 'expected_seconds': [times[i] for i in truth]}
+        for detector, cuts in predictions.items():
+            found = [i for i in cuts if start <= i < stop]
+            metrics = {'frames': found}
+            for key, tolerance in MATCH_TOLERANCES.items():
+                score = match_cuts(truth, found, tolerance)
+                metrics[key] = {field: score[field] for field in COUNT_KEYS}
+                if details:
+                    pairs = [(int(match['expected_time']), int(match['detected_time']))
+                             for match in score['matches']]
+                    metrics[key].update(
+                        matches=[{'expected_frame': a, 'detected_frame': b,
+                                  'error_frames': b - a, 'error_ms': (times[b] - times[a]) * 1000}
+                                 for a, b in pairs],
+                        missed_frames=[int(i) for i in score['missed_cuts']],
+                        extra_frames=[int(i) for i in score['extra_cuts']],
+                    )
+            row[detector] = metrics
+        rows.append(row)
+    return rows
 
 
 def _texture(width: int, height: int, seed: int) -> np.ndarray:
@@ -295,16 +342,107 @@ def run_benchmark(output_dir: Path, *, tolerance: float = .05, fps: int = 24,
     return report
 
 
+def run_manifest_benchmark(manifest: Path, output_dir: Path) -> dict[str, Any]:
+    from app.settings import atomic_json
+    from selection.source import fingerprint
+    from video.scene_detect import detect_scene_index
+    from video.scene_features import SCENE_DETECT_VERSION
+    from video.timing import relative_frame_time
+
+    output = output_dir / 'report.json'
+    if output.exists() and output.samefile(manifest):
+        raise ValueError('report.json refers to the input manifest. Choose a different output directory.')
+    labels = json.loads(manifest.read_text(encoding='utf-8-sig'))
+    if not isinstance(labels, list) or not labels:
+        raise ValueError('The manifest must contain a nonempty list of videos.')
+    started = time.perf_counter()
+    cases, ids, digests = [], set(), set()
+    for label in labels:
+        if not isinstance(label, dict):
+            raise TypeError('Each video entry must be an object.')
+        clip_id, video, sha256, windows = (label.get(key) for key in ('id', 'video', 'sha256', 'windows'))
+        split = label.get('split', 'development')
+        if not isinstance(clip_id, str) or not clip_id or clip_id in ids:
+            raise ValueError('Each video needs a unique nonempty id.')
+        if split not in ('development', 'holdout'):
+            raise ValueError(f'{clip_id}: split must be development or holdout.')
+        if not isinstance(video, str) or not video or not isinstance(sha256, str) or len(sha256) != 64:
+            raise ValueError(f'{clip_id}: video path and full SHA-256 are required.')
+        if not isinstance(windows, list) or not windows or any(not isinstance(row, dict) for row in windows):
+            raise ValueError(f'{clip_id}: expected a nonempty list of annotation windows.')
+        path = manifest.parent / video
+        if output.exists() and output.samefile(path):
+            raise ValueError(f'{clip_id}: report.json refers to the input video. Choose a different output directory.')
+        source_identity = fingerprint(path)
+        digest = file_hash(path)
+        if digest != sha256.lower():
+            raise ValueError(f'{clip_id}: video SHA-256 does not match its annotations.')
+        if digest in digests:
+            raise ValueError(f'{clip_id}: Duplicate video contents in manifest.')
+        ids.add(clip_id)
+        digests.add(digest)
+
+        with av.open(str(path)) as container:
+            stream = next(iter(container.streams.video), None)
+            times = [] if stream is None else [
+                relative_frame_time(stream, frame.pts, frame.time_base) for frame in container.decode(stream)
+            ]
+        if not times or any(a >= b for a, b in pairwise(times)):
+            raise ValueError(f'{clip_id}: scoring requires strictly increasing presentation timestamps.')
+        score_windows(windows, {}, times)
+        ordered = sorted(windows, key=lambda row: row['start'])
+        if any(a['stop'] > b['start'] for a, b in pairwise(ordered)):
+            raise ValueError(f'{clip_id}: annotation windows must not overlap.')
+        index_by_time = {timestamp: index for index, timestamp in enumerate(times)}
+        detection_started = time.perf_counter()
+        shots = detect_scene_index(path)
+        detector_seconds = time.perf_counter() - detection_started
+        if fingerprint(path) != source_identity:
+            raise ValueError(f'{clip_id}: video changed during scoring.')
+        try:
+            cuts = [index_by_time[shot['start']] for shot in shots[1:]]
+        except KeyError as exc:
+            raise ValueError(f'{clip_id}: product cut {exc.args[0]} has no matching decoded frame.') from exc
+        cases.append({'id': clip_id, 'sha256': digest, 'split': split, 'frame_count': len(times),
+                      'detector_seconds': detector_seconds, 'cuts': cuts,
+                      'windows': score_windows(windows, {'mra': cuts}, times, details=True)})
+    summary = {}
+    for split in ('development', 'holdout'):
+        group = [case for case in cases if case['split'] == split]
+        if not group:
+            continue
+        windows = [window for case in group for window in case['windows']]
+        summary[split] = {'case_count': len(group), 'window_count': len(windows),
+                          'detector_seconds': sum(case['detector_seconds'] for case in group)}
+        for key in MATCH_TOLERANCES:
+            totals = (sum(window['mra'][key][count] for window in windows) for count in COUNT_KEYS)
+            summary[split][key] = _metrics(*totals)
+    report = {'schema_version': 1, 'detector_version': SCENE_DETECT_VERSION,
+              'scope': 'Full-video product scene detection, scored only in annotated windows.',
+              'elapsed_seconds': time.perf_counter() - started, 'summary': summary, 'cases': cases}
+    atomic_json(output, report)
+    return report
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--output-dir', type=Path, required=True, help='Directory for synthetic media and report.json')
-    parser.add_argument('--tolerance', type=float, default=.05, help='Inclusive hard-cut matching tolerance in seconds')
-    parser.add_argument('--fps', type=int, default=24)
+    parser.add_argument('--output-dir', type=Path, required=True, help='Directory for report.json and any synthetic media')
+    parser.add_argument('--manifest', type=Path, help='Local annotations to score with product scene detection')
+    parser.add_argument('--tolerance', type=float, help='Synthetic matching tolerance in seconds (default: 0.05)')
+    parser.add_argument('--fps', type=int, help='Synthetic media frame rate (default: 24)')
     parser.add_argument('--cases', nargs='+', choices=list(CASE_DESCRIPTIONS))
     args = parser.parse_args()
     try:
-        report = run_benchmark(args.output_dir, tolerance=args.tolerance, fps=args.fps, cases=args.cases)
-    except ValueError as exc:
+        if args.manifest is None:
+            tolerance = .05 if args.tolerance is None else args.tolerance
+            fps = 24 if args.fps is None else args.fps
+            report = run_benchmark(args.output_dir, tolerance=tolerance, fps=fps, cases=args.cases)
+        else:
+            if any(value is not None for value in (args.tolerance, args.fps, args.cases)):
+                parser.error('--manifest cannot be combined with --tolerance, --fps or --cases.')
+            cv2.setNumThreads(1)
+            report = run_manifest_benchmark(args.manifest, args.output_dir)
+    except (OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps({'report': str((args.output_dir / 'report.json').resolve()),
                       'summary': report['summary']}, ensure_ascii=False, indent=2))

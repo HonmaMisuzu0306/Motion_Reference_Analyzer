@@ -13,6 +13,7 @@ from ocr.semantic import TypographyCache, TypographySemanticAnalyzer
 from recipe.ae_recipe import generate_ae_recipe
 from recipe.keyframes import RECIPE_VERSION
 from schemas import Shot
+from schemas.measured_motion import MeasuredMotion
 from selection.blend import MAX_SECONDS, METHOD, BlendSamples
 from selection.frames import locate_frame
 from selection.media import analyze_range_audio, detect_range_scenes, sample_range_frames
@@ -68,21 +69,32 @@ def _analyze_static_frame(provider, image, identity, cache_path, warnings):
 def _measure_clip(snapshot, result, report):
     start, end = snapshot.request.start, snapshot.request.end
     result['time'] = {'start': start, 'end': end, 'duration': end - start}
+    dedicated = snapshot.request.measurement == 'opacity_blend'
+    if not dedicated:
+        report('scenes', 0, 1, '检测选区内的切镜与转场区间')
+        transitions, panels = [], []
+        ranges = detect_range_scenes(snapshot.source_path, start, end, transition_events=transitions,
+                                     panel_events=panels)
+        if panels:
+            result['panel_events'] = panels
+        confirmed = [event for event in transitions if event['cut'] is not None]
+        if confirmed:
+            result['scene_transitions'] = confirmed
+        return ranges
     report('scenes', 0, 1, '检查选区内的切镜与叠化')
     blend = BlendSamples() if end - start <= MAX_SECONDS else None
-    dedicated = snapshot.request.measurement == 'opacity_blend'
-    ranges = detect_range_scenes(snapshot.source_path, start, end, blend, review_boundary=dedicated)
-    if blend is not None and (len(ranges) == 1 or (dedicated and len(ranges) == 2)):
+    ranges = detect_range_scenes(snapshot.source_path, start, end, blend, review_boundary=True)
+    if blend is not None and len(ranges) <= 2:
         boundary = ranges[1].start if len(ranges) == 2 else None
         estimate = blend.estimate(end, boundary=boundary)
         if estimate is not None:
             result['opacity_blend'] = estimate
-        elif dedicated and boundary is not None:
+        elif boundary is not None:
             result['measurement_message'] = blend.skip_message or '选区中检测到切镜。请缩短到一次连续过渡。'
-        elif dedicated:
+        else:
             result['measurement_message'] = blend.skip_message or (
                 '未取得可靠的全画面混合曲线。请选取一次叠化，并在两端各保留至少 0.15 秒静止画面。')
-    elif snapshot.request.measurement:
+    else:
         result['measurement_message'] = '选区中检测到切镜。请缩短到一次连续过渡。'
     return ranges
 
@@ -103,7 +115,6 @@ def run_selection(snapshot: JobSnapshot, report) -> dict:
                 'video_clock': {'version': 'video-relative-v1'}, 'sampling': 'actual-pts-half-open-v1'}
     versions['model_identity'] = snapshot.model_identity
     if request.kind == 'clip':
-        versions['opacity_blend'] = METHOD
         versions['scene_detection'] = SCENE_DETECT_VERSION
         versions['recipe'] = RECIPE_VERSION
         versions['cv'] = {'version': CV_ALGORITHM_VERSION, 'target_fps': config.cv_target_fps,
@@ -178,6 +189,7 @@ def run_selection(snapshot: JobSnapshot, report) -> dict:
             ]
             if only_one_frame:
                 note = f'{shot.shot_id}仅包含一张实际画面；运动、转场和文字动画证据不足，改为静态分析'
+                shot.measured_motion = MeasuredMotion(status='failed', sample_count=1, message='仅有一帧，无法测量运动')
                 warnings.append(note)
                 partial_failures.append(note)
                 shot.provider_versions['prompt'] = STATIC_PROMPT_VERSION

@@ -11,6 +11,7 @@ from selection.pipeline import run_selection
 from selection.static import STATIC_PROMPT_VERSION, StaticObservation, StaticVisionAnalysis
 from tests.test_audio import write_av_video
 from tests.test_scene_motion import FPS, texture, write_frames
+from tests.test_selection_frames import write_vfr
 from vision.analyzer import ShotAnalyzer
 from vision.mock import MockVisionProvider
 
@@ -80,12 +81,28 @@ def test_one_real_frame_in_clip_does_not_generate_motion_or_animation(tmp_path):
     result = run_selection(snapshot(tmp_path, path, SelectionRequest(kind='clip', start=.01, end=.06)), lambda *args: None)
     shot = result['shots'][0]
     assert len(shot['frame_identities']) == 1
+    measured = shot['measured_motion']
+    assert measured['status'] == 'failed'
+    assert measured['sample_count'] == 1 and measured['total_pair_count'] == 0
+    assert measured['trajectory_status'] == 'not_measured' and measured['trajectory'] == []
     assert shot['motion'].get('type', 'unknown') == 'unknown'
     assert shot['motion_summary'].get('fused_confidence', 0) == 0
     assert shot['ae_recipe']['animation']['status'] == 'not_applicable'
     assert 'transform' not in shot['ae_recipe']
     assert 'animation_plan' not in shot['ae_recipe']
     assert result['partial_failures']
+
+
+def test_two_actual_vfr_frames_in_selected_shot_use_temporal_analysis(tmp_path):
+    path = write_vfr(tmp_path / 'sparse.mp4', levels=(20, 22, 220))
+    # Both PTS 0 and .04 lie inside the range; the .11 picture is outside.
+    # The three interior sampling targets are all closest to .04.
+    request = SelectionRequest(kind='clip', start=0, end=.11)
+    result = run_selection(snapshot(tmp_path, path, request), lambda *args: None)
+    shot, = result['shots']
+    assert [frame['actual_time'] for frame in shot['frame_identities']] == [0, .04]
+    assert shot['measured_motion']['total_pair_count'] == 1
+    assert 'animation_plan' in shot['ae_recipe']
 
 
 def test_selected_fast_cuts_reuse_only_verified_static_inputs(tmp_path, monkeypatch):

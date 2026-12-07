@@ -1,6 +1,7 @@
 """Read-only browsing of the working source, independent of full analysis and its assets."""
 import json
 import os
+from bisect import bisect_right
 from collections import OrderedDict
 from concurrent.futures import Future
 from contextlib import contextmanager
@@ -27,7 +28,8 @@ from video.playback_file import (
     open_media,
     verified_digest,
 )
-from video.scene_detect import detect_scenes, scene_ranges
+from video.scene_detect import detect_scene_index as detect_scenes
+from video.scene_detect import scene_ranges
 from video.scene_features import SCENE_DETECT_VERSION
 
 router = APIRouter()
@@ -124,12 +126,52 @@ def _valid_ends(ends):
             and ends[0] > 0 and all(start < end for start, end in pairwise(ends)))
 
 
+def _valid_transitions(events, ends):
+    if not isinstance(events, list):
+        return False
+    boundaries = set(ends[:-1])
+    previous_end = 0.0
+    for event in events:
+        if not isinstance(event, dict) or set(event) != {'kind', 'start', 'end', 'cut'} or event['kind'] != 'transition':
+            return False
+        values = [event.get(name) for name in ('start', 'end', 'cut')]
+        if not all(type(value) in (int, float) and isfinite(value) for value in values):
+            return False
+        start, end, cut = values
+        if not previous_end <= start <= cut < end <= ends[-1] or cut not in boundaries:
+            return False
+        previous_end = end
+    return True
+
+
+def _valid_panel_events(events, ends):
+    if not isinstance(events, list):
+        return False
+    for event in events:
+        if not isinstance(event, dict) or event.get('type') != 'panel_replacement':
+            return False
+        region = event.get('region')
+        if not isinstance(region, list) or len(region) != 4:
+            return False
+        start, end = event.get('start'), event.get('end')
+        if not all(type(value) in (int, float) and isfinite(value) for value in (start, end, *region)):
+            return False
+        x, y, width, height = region
+        if not (0 <= start < end <= ends[-1] and end <= ends[bisect_right(ends, start)]
+                and 0 <= x < 1 and 0 <= y < 1 and width > 0 and height > 0
+                and x + width <= 1 + 1e-8 and y + height <= 1 + 1e-8):
+            return False
+    return True
+
+
 def _index(path, file, digest, check_source):
     try:
         saved = json.loads(path.read_bytes())
         if (isinstance(saved, dict) and saved.get('source_hash') == digest
-                and saved.get('version') == SCENE_DETECT_VERSION and _valid_ends(saved.get('ends'))):
-            return scene_ranges(saved['ends'])
+                and saved.get('version') == SCENE_DETECT_VERSION and _valid_ends(saved.get('ends'))
+                and _valid_transitions(saved.get('transitions'), saved['ends'])
+                and _valid_panel_events(saved.get('panel_events'), saved['ends'])):
+            return scene_ranges(saved['ends'], saved['transitions'], saved['panel_events'])
     except (FileNotFoundError, ValueError):
         pass
     scenes = detect_scenes(file, check_current=check_source)
@@ -137,7 +179,10 @@ def _index(path, file, digest, check_source):
     if not _valid_ends(ends):
         raise ValueError('没有检测到有效的镜头时间范围')
     check_source()
-    atomic_json(path, {'source_hash': digest, 'version': SCENE_DETECT_VERSION, 'ends': ends})
+    transitions = [scene['transition_in'] for scene in scenes if 'transition_in' in scene]
+    panels = [event for scene in scenes for event in scene.get('panel_events', ())]
+    atomic_json(path, {'source_hash': digest, 'version': SCENE_DETECT_VERSION, 'ends': ends,
+                       'transitions': transitions, 'panel_events': panels})
     return scenes
 
 

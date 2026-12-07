@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import type { AudioAnalysis, SelectionMarker } from '../services/api';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import type { AudioAnalysis, PanelReplacement, SceneTransition, SelectionMarker } from '../services/api';
 import type { SeekRequest } from '../workbench/PreviewPanel';
-import { AudioStrip, clockTime, RecordLanes, RulerTicks, SceneStrip, type TimelineScene } from './TimelineTracks';
+import { AudioStrip, clockTime, PanelStrip, RecordLanes, RulerTicks, SceneStrip, TransitionStrip, type TimelineScene } from './TimelineTracks';
 import './timeline.css';
 
 type TimeRange = { start: number; end: number };
@@ -14,6 +14,9 @@ export interface RangeTimelineProps {
   onPickScene?: (scene: TimelineScene) => void;
   onSeek?: (time: number) => void;
   onOpenRecord?: (id: string) => void;
+  onPickTransition?: (event: SceneTransition) => void;
+  activePanel?: string;
+  onPickPanel?: (event: PanelReplacement) => void;
 }
 
 type View = { start: number; span: number };
@@ -55,13 +58,16 @@ function keyboardTime(event: KeyboardEvent, time: number, step: number, min: num
 }
 
 export function SelectionTimeline({duration, range, scenes = noScenes, records = noRecords, playhead, fps,
-  seekRequest, selectedScene, audio, disabled, onRangeChange, onPickScene, onSeek, onOpenRecord}: RangeTimelineProps & {
+  seekRequest, selectedScene, audio, disabled, onRangeChange, onPickScene, onSeek, onOpenRecord, onPickTransition,
+  activePanel, onPickPanel}: RangeTimelineProps & {
   playhead: number; fps?: number; seekRequest?: SeekRequest; selectedScene?: TimeRange | null; audio?: AudioAnalysis; disabled: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null), ruler = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null), followPlayback = useRef(true);
   const helpId = useId();
   const [view, setView] = useState<View | null>(null);
+  const panels = useMemo(() => scenes.flatMap(scene => scene.panel_events ?? [])
+    .sort((a, b) => a.start - b.start || a.region[0] - b.region[0] || a.region[1] - b.region[1] || a.end - b.end), [scenes]);
   const [width, setWidth] = useState(800);
   const [draft, setDraft] = useState<TimeRange | null>(null), [scrub, setScrub] = useState<number | null>(null);
   const span = Math.min(duration, view?.span ?? duration);
@@ -231,6 +237,7 @@ export function SelectionTimeline({duration, range, scenes = noScenes, records =
     if (drag.current || span <= 0 || (event.button !== 0 && event.button !== 1) || !(event.target instanceof Element)) return;
     const lane = event.target.closest<HTMLElement>('[data-time-lane]');
     if (!lane) return;
+    if (lane.dataset.timeLane === 'panel' && event.button === 0) return;
     const control = event.target.closest<HTMLElement>('[data-drag]');
     const kind = event.button === 1 ? 'pan' : (control?.dataset.drag ?? lane.dataset.timeLane) as Gesture;
     if ((kind === 'scrub' && !onSeek) || (disabled && !['pan', 'overview', 'scrub'].includes(kind))) return;
@@ -302,6 +309,13 @@ export function SelectionTimeline({duration, range, scenes = noScenes, records =
           <SceneStrip scenes={scenes} start={start} end={end} width={width}/>
         </div>
       </div>
+      {scenes.some(scene => scene.transition_in) && <div className="timeline-row"><span className="timeline-label">转场</span>
+        <TransitionStrip scenes={scenes} start={start} end={end} width={width} disabled={disabled} onPick={event=>{selectRange(event);onPickTransition?.(event)}}/>
+      </div>}
+      {!!panels.length && <div className="timeline-row"><span className="timeline-label">换画</span>
+        <PanelStrip events={panels} activeKey={activePanel} start={start} end={end} width={width} disabled={disabled}
+          onPick={event => onPickPanel ? onPickPanel(event) : selectRange(event)}/>
+      </div>}
       <div className="timeline-row"><span className="timeline-label">音频</span>
         <div className="timeline-audio-lane" data-time-lane="scrub" title="点击或拖动定位原片">
           {audio && <AudioStrip audio={audio} start={start} end={end} width={width}/>}

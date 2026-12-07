@@ -1,7 +1,8 @@
 import { memo, useMemo } from 'react';
-import type { AudioAnalysis, BrowseScene, SelectionMarker } from '../services/api';
+import type { AudioAnalysis, BrowseScene, PanelReplacement, SceneTransition, SelectionMarker } from '../services/api';
+import { panelKey, panelPosition } from './PanelReview';
 
-export type TimelineScene = Pick<BrowseScene, 'shot_id' | 'start' | 'end'> & {beat_sync?: boolean | null};
+export type TimelineScene = Pick<BrowseScene, 'shot_id' | 'start' | 'end' | 'transition_in' | 'panel_events'> & {beat_sync?: boolean | null};
 interface TrackView { start: number; end: number; width: number }
 
 export function clockTime(time: number, milliseconds = true) {
@@ -71,6 +72,60 @@ export const SceneStrip = memo(function SceneStrip({scenes, start, end, width}: 
     {labels}
   </>;
 });
+
+export const TransitionStrip = memo(function TransitionStrip({scenes, start, end, width, disabled, onPick}: TrackView & {
+  scenes: readonly TimelineScene[]; disabled: boolean; onPick: (event: SceneTransition) => void;
+}) {
+  if (end <= start) return null;
+  const occupied = new Set<number>();
+  const buttons = [];
+  for (const scene of scenes) {
+    const event = scene.transition_in;
+    if (!event || event.start >= end || event.end <= start) continue;
+    const left = (Math.max(start, event.start) - start) / (end - start) * 100;
+    const right = (Math.min(end, event.end) - start) / (end - start) * 100;
+    const pixel = Math.max(0, Math.min(width, (event.cut - start) / (end - start) * width));
+    const bucket = Math.floor(pixel / 16);
+    if (occupied.has(bucket)) continue;
+    occupied.add(bucket);
+    const label = '选取转场 [' + clockTime(event.start) + ', ' + clockTime(event.end) + ')';
+    buttons.push(<button type="button" key={scene.shot_id + ':' + event.cut} className="timeline-transition"
+      disabled={disabled} aria-label={label} title={label} style={{left:left + '%', width:right - left + '%'}}
+      onClick={() => onPick(event)}>转场</button>);
+  }
+  return <div className="timeline-transition-lane" role="group" aria-label="转场时间轴" aria-disabled={disabled}>{buttons}</div>;
+});
+
+export function PanelStrip({events, activeKey, start, end, width, disabled, onPick}: TrackView & {
+  events: readonly PanelReplacement[]; activeKey?: string; disabled: boolean; onPick: (event: PanelReplacement) => void;
+}) {
+  const rows = useMemo(() => {
+    const occupied: number[] = [], buttons = [];
+    for (const [index, event] of events.entries()) {
+      if (event.start >= end || end <= start) break;
+      if (event.end <= start) continue;
+      const x = (Math.max(start, event.start) - start) / (end - start) * width;
+      const right = (Math.min(end, event.end) - start) / (end - start) * width;
+      const hit = Math.min(width, Math.max(16, right - x)), left = Math.min(x, width - hit);
+      let row = occupied.findIndex(previousEnd => previousEnd <= left);
+      if (row < 0) row = occupied.length;
+      occupied[row] = left + hit;
+      const key = panelKey(event);
+      const label = `选取换画 ${index + 1} · ${panelPosition(event)}画框 [${clockTime(event.start)}, ${clockTime(event.end)})`;
+      buttons.push(<button key={key} value={index} type="button" className="timeline-panel-event" disabled={disabled}
+        aria-label={label} title={label} aria-pressed={key === activeKey}
+        style={{left: left / width * 100 + '%', width: hit / width * 100 + '%', top: row * 19}}>
+        <span style={{left: (x - left) / hit * 100 + '%', width: (right - x) / hit * 100 + '%'}}>{index + 1}</span>
+      </button>);
+    }
+    return {height: Math.max(1, occupied.length) * 19, buttons};
+  }, [events, activeKey, start, end, width, disabled]);
+  return <div className="timeline-panel-lane" data-time-lane="panel" role="group" aria-label="换画时间轴"
+    style={{height: rows.height}} onClick={click => {
+      const button = click.target instanceof Element && click.target.closest('button');
+      if (button && !disabled) onPick(events[Number(button.value)]);
+    }}>{rows.buttons}</div>;
+}
 
 export const AudioStrip = memo(function AudioStrip({audio, start, end, width}: TrackView & {audio: AudioAnalysis}) {
   const maxRms = useMemo(() => audio.waveform.reduce((peak, point) => Math.max(peak, point.rms), .0001), [audio.waveform]);

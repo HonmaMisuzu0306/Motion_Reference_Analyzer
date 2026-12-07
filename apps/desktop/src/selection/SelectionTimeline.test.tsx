@@ -27,6 +27,61 @@ const value = (name: string) => Number(slider(name).getAttribute('aria-valuenow'
 const zoomIn = () => fireEvent.click(screen.getByRole('button', {name: '放大时间轴'}));
 
 describe('主时间轴', () => {
+  it('转场选取完整区间，仍保留两镜并可分别选择', () => {
+    const seek = vi.fn();
+    const scenes = [
+      {shot_id:'S1',start:0,end:50},
+      {shot_id:'S2',start:50,end:100,transition_in:{kind:'transition' as const,start:48,end:52,cut:50}},
+    ];
+    render(<Timeline scenes={scenes} onSeek={seek}/>);
+    const event = screen.getByRole('button', {name:'选取转场 [00:48.000, 00:52.000)'});
+    fireEvent.click(event);
+    expect([value('选区入点'), value('选区出点')]).toEqual([48, 52]);
+    expect(seek).toHaveBeenLastCalledWith(48);
+    const lane = screen.getByRole('group', {name:'镜头时间轴'});
+    expect(lane.querySelectorAll('.timeline-shot-label')).toHaveLength(2);
+    const pointer = pointerLane(lane);
+    pointer('pointerdown', 100); pointer('pointerup', 100);
+    expect([value('选区入点'), value('选区出点')]).toEqual([0, 50]);
+    pointer('pointerdown', 400); pointer('pointerup', 400);
+    expect([value('选区入点'), value('选区出点')]).toEqual([50, 100]);
+  });
+
+  it('忙碌时转场标记不改变选区或跳转', () => {
+    const seek = vi.fn(), change = vi.fn();
+    render(<Timeline disabled onSeek={seek} onRangeChange={change} scenes={[
+      {shot_id:'S2',start:50,end:100,transition_in:{kind:'wipe' as const,start:48,end:52,cut:50}},
+    ]}/>);
+    const event = screen.getByRole('button', {name:'选取转场 [00:48.000, 00:52.000)'});
+    expect((event as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(event);
+    expect(change).not.toHaveBeenCalled();
+    expect(seek).not.toHaveBeenCalled();
+  });
+
+  it('缩放裁剪转场的可见区间，点击仍使用完整区间', () => {
+    const seek = vi.fn();
+    render(<Timeline onSeek={seek} scenes={[
+      {shot_id:'S2',start:60,end:100,transition_in:{kind:'fade' as const,start:55,end:65,cut:60}},
+    ]}/>);
+    zoomIn();
+    const event = screen.getByRole('button', {name:'选取转场 [00:55.000, 01:05.000)'});
+    expect(event.style.left).toBe('85%');
+    expect(event.style.width).toBe('15%');
+    fireEvent.click(event);
+    expect(slider('平移选区').getAttribute('aria-valuetext')).toBe('00:55.000 – 01:05.000');
+    expect(seek).toHaveBeenLastCalledWith(55);
+  });
+
+  it('密集转场标记按像素分组，DOM数量有界', () => {
+    const scenes = Array.from({length:5000}, (_, i) => ({shot_id:'S' + i,start:i / 50,end:(i + 1) / 50,
+      transition_in:{kind:'transition' as const,start:i / 50,end:(i + 1) / 50,cut:i / 50}}));
+    render(<Timeline scenes={scenes}/>);
+    const track = screen.getByRole('group', {name:'转场时间轴'});
+    expect(track.querySelectorAll('button').length).toBeGreaterThan(0);
+    expect(track.querySelectorAll('button').length).toBeLessThan(60);
+  });
+
   it('拖动播放头在释放前连续预览，释放使用最后的坐标，忙碌时仍可浏览', () => {
     const seek = vi.fn(), change = vi.fn(), pick = vi.fn();
     render(<Timeline disabled onSeek={seek} onRangeChange={change} onPickScene={pick}/>);

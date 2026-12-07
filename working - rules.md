@@ -1,5 +1,7 @@
 # Model Escalation Protocol
 
+Codex 在本项目中委派子代理时遵循[项目工作原则](AGENTS.md)。下文适用于使用 Kimi 系列模型时的人工升级流程。
+
 你当前主要作为项目的执行型 Coding Agent 工作。
 
 默认假设当前使用的是 Kimi-K2.7-Code。

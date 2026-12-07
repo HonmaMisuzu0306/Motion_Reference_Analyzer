@@ -102,13 +102,8 @@ def _support(source, target, original, changed, flow, reverse):
     return changed & verified & (residual < .65 * original) & (speed > .35)
 
 
-def deformation(before, after):
-    """Validate both directions of a nonrigid motion field against the original colors."""
-    a, b = [cv2.GaussianBlur(rgb, (3, 3), .7) for rgb in (before, after)]
-    original = _length(b - a)
-    changed = original > 22
-    if changed.mean() < .03:
-        return None
+def deformation_flows(before, after):
+    """Estimate forward and backward displacement on the shared RGB motion grid."""
     # The estimator holds scratch buffers. Keep it local to this comparison
     # since independent videos and selections may run concurrently.
     estimator = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
@@ -117,8 +112,17 @@ def deformation(before, after):
     estimator.setVariationalRefinementIterations(1)
     gray_a, gray_b = [cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.uint8)
                       for image in (before, after)]
-    forward = estimator.calc(gray_a, gray_b, None)
-    backward = estimator.calc(gray_b, gray_a, None)
+    return estimator.calc(gray_a, gray_b, None), estimator.calc(gray_b, gray_a, None)
+
+
+def deformation(before, after):
+    """Validate both directions of a nonrigid motion field against the original colors."""
+    a, b = [cv2.GaussianBlur(rgb, (3, 3), .7) for rgb in (before, after)]
+    original = _length(b - a)
+    changed = original > 22
+    if changed.mean() < .03:
+        return None
+    forward, backward = deformation_flows(before, after)
     first = _support(a, b, original, changed, forward, backward)
     if first is None:
         return None

@@ -40,7 +40,12 @@ def test_nonzero_vfr_selection_to_production_advice(tmp_path):
             out.mux(packet)
     request = SelectionRequest(kind='clip', start=.21, end=1.83)
     result = run_selection(snapshot(tmp_path, path, request), lambda *args: None)
-    assert len(result['shots']) == 1
+    assert len(result['shots']) == 2
+    assert result['scene_transitions'][0]['kind'] == 'transition'
+    assert result['shots'][1]['time']['start'] == pytest.approx(58 / 60)
+    assert 'opacity_blend' not in result
+    request = SelectionRequest(kind='clip', start=.21, end=1.83, measurement='opacity_blend')
+    result = run_selection(snapshot(tmp_path, path, request), lambda *args: None)
     blend = result['opacity_blend']
     keys = blend['keyframes']
     expected_times = [float(t / 60) for t in ticks if request.start <= t / 60 < request.end]

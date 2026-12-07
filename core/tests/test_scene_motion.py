@@ -1,4 +1,5 @@
 """Encoded adversarial cuts distinguish continuous motion, flashes and short edits."""
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
 import av
@@ -8,7 +9,7 @@ import pytest
 
 from selection.media import detect_range_scenes
 from video import scene_features
-from video.scene_detect import detect_scenes
+from video.scene_detect import detect_scene_index, detect_scenes
 from video.scene_features import SceneBoundaryDetector
 
 FPS = 24
@@ -18,6 +19,17 @@ def texture(seed=41, width=192, height=128):
     rng = np.random.default_rng(seed)
     blocks = rng.integers(20, 236, (8, 12, 3), dtype=np.uint8)
     return cv2.resize(blocks, (width, height), interpolation=cv2.INTER_NEAREST)
+
+
+def test_hd_cut_and_flash_descriptors_keep_native_pixel_rounding():
+    # Rebinning the uint8 detail thumbnail yields different values near both
+    # the hard-cut score and the near-uniform flash threshold.
+    pixels = np.random.default_rng(41).integers(74, 76, (721, 1281, 3), dtype=np.uint8)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        frame = scene_features._describe(.25, pixels, workers)
+    for observed, edge in ((frame.signature, 16), (frame.rgb, 64), (frame.detail, 256)):
+        native = cv2.resize(pixels, (edge, edge), interpolation=cv2.INTER_AREA)
+        np.testing.assert_array_equal(observed, native)
 
 
 def write_frames(path, frames, origin=0):
@@ -58,6 +70,31 @@ def test_single_white_black_or_colored_flash_does_not_split_scene(tmp_path, colo
         assert result == []
 
 
+@pytest.mark.parametrize(('overlay_art', 'hold', 'expected'), [
+    ('same', 1, [12]),
+    ('different', 1, [12, 13, 14]),
+    ('new_subject', 1, [12, 13, 14]),
+    ('same', 2, [12, 13, 15]),
+])
+def test_textured_light_flash_after_cut_preserves_bright_inserts(tmp_path, overlay_art, hold, expected):
+    before = cv2.addWeighted(texture(76), .12, np.full((128, 192, 3), 255, np.uint8), .88, 0)
+    after = (texture() * .55).astype(np.uint8)
+    lit = (texture(91) * .55).astype(np.uint8) if overlay_art == 'different' else after
+    field = np.array([.76, .66, .60], np.float32)
+    bright = (lit + (255 - lit) * field).astype(np.uint8)
+    if overlay_art == 'new_subject':
+        cv2.circle(bright, (100, 66), 28, (150, 240, 200), -1)
+    # The unchanged black bars keep the flash from being an almost uniform frame.
+    for image in (before, after, bright):
+        image[:12] = image[-12:] = 0
+    frames = [before] * 12 + [after] + [bright] * hold + [after] * 12
+    path = write_frames(tmp_path / 'textured-flash.mp4', frames)
+    expected_times = [i / FPS for i in expected]
+    assert [shot['start'] for shot in detect_scene_index(path)[1:]] == pytest.approx(expected_times)
+    selected = detect_range_scenes(path, 0, len(frames) / FPS, transition_events=[])
+    assert [shot.start for shot in selected[1:]] == pytest.approx(expected_times)
+
+
 @pytest.mark.parametrize('origin', [0, 10])
 def test_two_frame_bright_insert_remains_two_real_cuts(tmp_path, origin):
     a = texture()
@@ -67,6 +104,35 @@ def test_two_frame_bright_insert_remains_two_real_cuts(tmp_path, origin):
         assert result == pytest.approx([20 / FPS, 22 / FPS], abs=.001)
     filtered = detect_scenes(path, min_shot_duration=.5)
     assert [shot['start'] for shot in filtered[1:]] == pytest.approx([20 / FPS], abs=.001)
+
+
+@pytest.mark.parametrize('level', [0, 255], ids=['black', 'white'])
+@pytest.mark.parametrize(('hold_ms', 'new_scene', 'expected'), [
+    (40, False, []),
+    (40, True, [.2]),
+    (400, False, [.2, .6]),
+    (400, True, [.2, .6]),
+])
+def test_uniform_vfr_picture_uses_presentation_duration_for_flash(tmp_path, level, hold_ms, new_scene, expected):
+    before, after = texture(), texture(76) if new_scene else texture()
+    frames = [before] * 5 + [np.full_like(before, level)] + [after] * 5
+    # The insert is always one decoded picture. Only its presentation span varies.
+    timestamps = [0, 40, 80, 120, 160, 200] + [200 + hold_ms + 40 * i for i in range(5)]
+    time_base = Fraction(1, 1000)
+    path = tmp_path / 'uniform-vfr.mp4'
+    with av.open(str(path), 'w') as output:
+        stream = output.add_stream('libx264', rate=25)
+        stream.width, stream.height, stream.pix_fmt = 192, 128, 'yuv420p'
+        stream.time_base = stream.codec_context.time_base = time_base
+        for timestamp, image in zip(timestamps, frames):
+            frame = av.VideoFrame.from_ndarray(image, format='bgr24')
+            frame.pts, frame.time_base = timestamp, time_base
+            output.mux(stream.encode(frame))
+        output.mux(stream.encode())
+
+    assert [shot['start'] for shot in detect_scene_index(path)[1:]] == pytest.approx(expected)
+    selected = detect_range_scenes(path, 0, (timestamps[-1] + 40) / 1000, transition_events=[])
+    assert [shot.start for shot in selected[1:]] == pytest.approx(expected)
 
 
 @pytest.mark.parametrize('origin', [0, 10])

@@ -10,13 +10,13 @@ from selection.models import validate_range
 from tests.test_audio import write_av_video
 
 
-def write_vfr(path):
+def write_vfr(path, levels=(20, 100, 220)):
     with av.open(str(path), 'w') as out:
         stream = out.add_stream('libx264', rate=25)
         stream.width, stream.height, stream.pix_fmt = 160, 120, 'yuv420p'
         stream.time_base = Fraction(1, 1000)
         stream.codec_context.time_base = Fraction(1, 1000)
-        for pts, value in [(0, 20), (40, 100), (110, 220)]:
+        for pts, value in zip((0, 40, 110), levels, strict=True):
             frame = av.VideoFrame.from_ndarray(np.full((120, 160, 3), value, np.uint8), format='bgr24')
             frame.pts, frame.time_base = pts, Fraction(1, 1000)
             for packet in stream.encode(frame):

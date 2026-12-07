@@ -202,3 +202,57 @@ def test_pose_window_includes_exactly_160_ms_at_different_source_offsets():
         for i, image in enumerate((a, a, b, b, c, c)):
             found.extend(detector.push(float(origin + Fraction(i * 2, 25)), image))
         assert found + detector.finish() == []
+
+
+def _write_timed_frames(path, frames, timestamps):
+    height, width = frames[0].shape[:2]
+    with av.open(str(path), 'w') as output:
+        stream = output.add_stream('ffv1', rate=FPS)
+        stream.width, stream.height, stream.pix_fmt = width, height, 'bgr0'
+        for image, timestamp in zip(frames, timestamps):
+            frame = av.VideoFrame.from_ndarray(image, format='bgr24')
+            frame.pts, frame.time_base = timestamp, Fraction(1, FPS)
+            for packet in stream.encode(frame):
+                output.mux(packet)
+        for packet in stream.encode():
+            output.mux(packet)
+    return path
+
+
+def test_long_vfr_picture_cannot_be_discarded_as_a_textured_flash(tmp_path):
+    art = (texture() * .55).astype(np.uint8)
+    field = np.array([.76, .66, .60], np.float32)
+    bright = (art + (255 - art) * field).astype(np.uint8)
+    for image in (art, bright):
+        image[:12] = image[-12:] = 0
+    frames = [art] * 12 + [bright] + [art] * 12
+    path = _write_timed_frames(tmp_path / 'held-bright-picture.nut', frames,
+                               [*range(13), *range(60, 72)])
+    for result in cuts(path, 3):
+        assert result == pytest.approx([.5, 2.5])
+
+
+@pytest.mark.parametrize('effect', ['puppet', 'sweep'])
+@pytest.mark.parametrize('hold', [4, 6])
+@pytest.mark.parametrize('seed', [41, 76])
+@pytest.mark.parametrize('sparse', [False, True], ids=['cfr', 'vfr'])
+def test_slow_effect_poses_keep_one_shot_in_cfr_and_sparse_vfr(tmp_path, effect, hold, seed, sparse):
+    art = texture(seed, width=256, height=160)
+    if effect == 'puppet':
+        art = (art > 128).astype(np.uint8) * 255
+        poses = [benchmark._puppet_pose(art, i) for i in (3, 4, 5)]
+    else:
+        poses = [benchmark._sweep(art, i) for i in (5, 6, 7)]
+    timestamps = [0, hold, 2 * hold, 3 * hold - 1] if sparse else range(3 * hold)
+    frames = [poses[min(i // hold, 2)] for i in timestamps]
+    path = _write_timed_frames(tmp_path / 'effect.nut', frames, timestamps)
+    assert cuts(path, 3 * hold / FPS) == ([], [])
+
+
+@pytest.mark.parametrize('hold', [4, 6])
+def test_repeated_global_crop_jumps_are_not_slow_deformation(tmp_path, hold):
+    art = (texture(width=256, height=160) > 128).astype(np.uint8) * 255
+    frames = [np.roll(art, offset, axis=1) for offset in (0, 8, 16) for _ in range(hold)]
+    path = _write_timed_frames(tmp_path / 'crop-jumps.nut', frames, range(len(frames)))
+    for result in cuts(path, len(frames) / FPS):
+        assert result == pytest.approx([hold / FPS, 2 * hold / FPS], abs=.001)

@@ -76,7 +76,12 @@ def match_features(before, after, elapsed: float, images: tuple[np.ndarray, np.n
     matcher = cv2.BFMatcher()
     forward = {m.queryIdx: m.trainIdx for m, n in matcher.knnMatch(a, b, k=2)
                if m.distance < .65 * n.distance}
-    reverse = {m.queryIdx: m.trainIdx for m, n in matcher.knnMatch(b, a, k=2)
+    # Only a forward destination can give a mutual match. Keep the original
+    # target IDs so the next frame pair can follow the same feature.
+    targets = sorted(set(forward.values()))
+    if len(targets) < 16:
+        return None
+    reverse = {targets[m.queryIdx]: m.trainIdx for m, n in matcher.knnMatch(b[targets], a, k=2)
                if m.distance < .65 * n.distance}
     matches = [(i, j) for i, j in forward.items() if reverse.get(j) == i]
     if len(matches) < 16:

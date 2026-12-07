@@ -6,6 +6,8 @@ import { MotionTrajectoryView } from '../components/MotionTrajectoryView';
 import { AnimationPlanView } from '../components/AnimationPlanView';
 import { frameReviewTime, recordStatus, type SelectionRecord } from './selection';
 import { OpacityBlendView } from './OpacityBlendView';
+import { TransitionDetails } from './TransitionDetails';
+import { panelKey, PanelReview } from './PanelReview';
 
 export function SelectionDetail({record,onPlay,onClose,onSeek,onRetry,busy=false}:{record:SelectionRecord;onPlay:(start:number,end:number)=>void|Promise<void>;onClose:()=>void;onSeek?:(time:number)=>void|Promise<void>;onRetry?:(record:SelectionRecord)=>Promise<void>;busy?:boolean}){
  const [shotIndex,setShotIndex]=useState(0),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
@@ -41,6 +43,14 @@ export function SelectionDetail({record,onPlay,onClose,onSeek,onRetry,busy=false
     {result.opacity_blend&&<button disabled={disabled} title="含首尾画面和建合成脚本。完整解压后在 AE 运行 create-blend.jsx。" onClick={()=>void exportResult('ae_blend')}>导出 AE 叠化素材包</button>}
     {result.measurement_message&&<p>{result.measurement_message}</p>}
    </>}
+   {result.scene_transitions?.filter(event=>event.kind!=='flash').map(event=><TransitionDetails key={event.kind + ':' + event.start}
+    transition={event} onSeek={onSeek&&!disabled?time=>void action(()=>onSeek(time)):undefined}
+    onPlay={!disabled?(start,end)=>void action(()=>onPlay(start,end)):undefined}/>)}
+   {!!result.panel_events?.length&&<section role="group" aria-label="局部换画区间"><h3>换画区间</h3>
+    {result.panel_events.map(event=><PanelReview key={panelKey(event)} event={event}
+      onSeek={onSeek&&!disabled?time=>void action(()=>onSeek(time)):undefined}
+      onPlay={!disabled?(start,end)=>void action(()=>onPlay(start,end)):undefined}/>)}
+   </section>}
    {shots.length>0&&<>
     <label>局部镜头<select aria-label="局部镜头" value={shotIndex} onChange={e=>setShotIndex(Number(e.target.value))}>{shots.map((s,i)=><option value={i} key={s.shot_id}>{s.shot_id} · {s.time.start.toFixed(3)}–{s.time.end.toFixed(3)} 秒</option>)}</select></label>
     {shot&&<>{shot.frames.map(name=><img key={name} className="selection-evidence" alt={`${shot.shot_id}代表帧`} src={api.selectionAssetUrl(record.id,`shots/${shot.shot_id}/${name}`)}/>)}

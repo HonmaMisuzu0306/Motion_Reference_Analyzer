@@ -25,7 +25,16 @@ export interface TimeRange {
   duration: number;
 }
 
-export interface BrowseScene extends TimeRange { shot_id: string }
+export interface SceneTransition {
+  kind: 'transition'|'dissolve'|'wipe'|'fade'|'unclassified'|'light_overlay'|'camera_motion';
+  start: number; end: number; cut: number;
+}
+export type SceneTemporalEvent = SceneTransition | {kind:'flash'; start:number; end:number; cut:null};
+export interface PanelReplacement {
+  type: 'panel_replacement'; start: number; end: number;
+  region: [number, number, number, number];
+}
+export interface BrowseScene extends TimeRange { shot_id: string; transition_in?: SceneTransition; panel_events?: PanelReplacement[] }
 export interface SelectionMarker { id: string; kind: 'frame'|'clip'; start: number; end: number }
 
 export interface Observation {
@@ -215,7 +224,7 @@ export interface AERecipe {
 }
 
 export interface Shot {
-  provider_versions?:Record<string,unknown>;
+  provider_versions?:Record<string,unknown> & {scene_transition_in?:SceneTransition; panel_events?:PanelReplacement[]};
   shot_id: string;
   library_id?: number | null;
   analysis_version?: string;

@@ -1,11 +1,11 @@
-import type { AudioAnalysis, Shot, TextRegion } from '../services/api';
+import type { AudioAnalysis, PanelReplacement, SceneTemporalEvent, Shot, TextRegion } from '../services/api';
 export interface FrameIdentity {source_hash:string;stream_index:number;pts:number;time_base_num:number;time_base_den:number;video_origin:number;requested_time:number;actual_time:number}
 export interface FramePosition {frame:FrameIdentity;preview_token:string;preview_url:string}
 export type SelectionRequest = {kind:'frame';frame:FrameIdentity;preview_token:string}|{kind:'clip';start:number;end:number;measurement?:'opacity_blend'};
 export interface SelectionResult {
  schema_version:number;kind:'frame'|'clip';source_hash:string;time:Partial<FrameIdentity>&{start?:number;end?:number;duration?:number};warnings:string[];
  frame?:{image:string;observations:Record<string,unknown>;typography:Record<string,unknown>;visual_effects:unknown[];ae_hypothesis:Record<string,unknown>;ae_recipe:Record<string,unknown>;text_regions:TextRegion[];analysis_error:string};
- shots?:Shot[];audio?:AudioAnalysis;versions?:Record<string,unknown>;
+ shots?:Shot[];audio?:AudioAnalysis;versions?:Record<string,unknown>;scene_transitions?:SceneTemporalEvent[];panel_events?:PanelReplacement[];
  opacity_blend?:{method:string;sample_count:number;color_advice?:string;keyframes:{source_time:number;frame_end?:number;opacity_percent:number}[]};
  measurement?:'opacity_blend';measurement_message?:string;
 }

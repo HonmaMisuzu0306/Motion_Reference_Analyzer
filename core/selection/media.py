@@ -1,4 +1,5 @@
 """Local decoding; every observation is inside the requested half-open range."""
+from concurrent.futures import ThreadPoolExecutor
 from importlib.metadata import version
 from pathlib import Path
 
@@ -10,25 +11,38 @@ from schemas.audio import AudioAnalysis, AudioPoint
 from selection.blend import BlendSamples
 from selection.frames import iter_range_frames
 from selection.models import ResolvedFrame
+from video.scene_detect import SceneEventReview
 from video.scene_features import SceneBoundaryDetector
 from video.timing import video_origin
 
 
 def detect_range_scenes(path: Path, start: float, end: float,
-                        blend: BlendSamples | None = None, *, review_boundary: bool = False) -> list[TimeRange]:
+                        blend: BlendSamples | None = None, *, review_boundary: bool = False,
+                        transition_events: list[dict] | None = None,
+                        panel_events: list[dict] | None = None) -> list[TimeRange]:
     cuts, found = [start], False
-    detector = SceneBoundaryDetector()
-    for frame in iter_range_frames(path, start, end):
-        found = True
-        cuts.extend(detector.push(frame.identity.actual_time, frame.image))
-        if blend is not None and (len(cuts) == 1 or (review_boundary and len(cuts) == 2)):
-            if frame.supports_sdr_blend:
-                blend.add(frame.identity.actual_time, frame.image)
-            else:
-                blend.skip_message = '素材含超出当前 SDR 测量范围的色彩标记。请使用经过确认的 SDR 转换副本测量叠化。'
-    if not found:
-        raise ValueError('选区中没有可解码帧')
-    cuts.extend(detector.finish())
+    review = SceneEventReview() if transition_events is not None or panel_events is not None else None
+    with ThreadPoolExecutor(max_workers=2) as resize_pool:
+        detector = SceneBoundaryDetector(resize_pool=resize_pool)
+        for frame in iter_range_frames(path, start, end):
+            found = True
+            cuts.extend(detector.push(frame.identity.actual_time, frame.image))
+            if review is not None:
+                review.push(frame.identity.actual_time, frame.image)
+            if blend is not None and (review is not None or len(cuts) == 1 or (review_boundary and len(cuts) == 2)):
+                if frame.supports_sdr_blend:
+                    blend.add(frame.identity.actual_time, frame.image)
+                else:
+                    blend.skip_message = '素材含超出当前 SDR 测量范围的色彩标记。请使用经过确认的 SDR 转换副本测量叠化。'
+        if not found:
+            raise ValueError('选区中没有可解码帧')
+        cuts.extend(detector.finish())
+    if review is not None:
+        cuts, events, panels = review.finish(cuts, end)
+        if transition_events is not None:
+            transition_events.extend(events)
+        if panel_events is not None:
+            panel_events.extend(panels)
     cuts.append(end)
     return [TimeRange(start=a, end=b, duration=b - a) for a, b in zip(cuts, cuts[1:])]
 
@@ -38,12 +52,20 @@ def sample_range_frames(path: Path, start: float, end: float, count: int) -> lis
         return []
     targets = np.linspace(start, end, count + 2)[1:-1]
     best, distances = [None] * count, [float('inf')] * count
+    first = None
     for frame in iter_range_frames(path, start, end):
+        if first is None:
+            first = frame
         for i, target in enumerate(targets):
             distance = abs(frame.identity.actual_time - target)
             if distance < distances[i]:
                 best[i], distances[i] = frame, distance
     unique = {f.identity.pts: f for f in best if f is not None}
+    if count > 1 and len(unique) == 1:
+        # All interior targets can pick the same PTS on a sparse video clock.
+        # Keep another observed frame so temporal analysis can use the pair.
+        other = first if first.identity.pts not in unique else frame
+        unique[other.identity.pts] = other
     return sorted(unique.values(), key=lambda f: f.identity.actual_time)
 
 

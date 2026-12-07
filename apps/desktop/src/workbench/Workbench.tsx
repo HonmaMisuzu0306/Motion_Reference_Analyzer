@@ -7,11 +7,15 @@ import { SelectionControls } from '../selection/SelectionControls';
 import { SelectionTimeline } from '../selection/SelectionTimeline';
 import { SelectionRecords, type useSelectionRecords } from '../selection/SelectionRecords';
 import { SelectionDetail } from '../selection/SelectionDetail';
+import { TransitionDetails } from '../selection/TransitionDetails';
+import { panelKey, PanelReview } from '../selection/PanelReview';
+import { frameReviewTime } from '../selection/selection';
 import type { SelectionRequest, SelectionRecord } from '../selection/selection';
 import { Icon } from '../design/icons';
 import { RegionTracker } from './RegionTracker';
 import { ShotBrowser } from './ShotBrowser';
 import './workbench.css';
+const emptyIndex: BrowseScene[] = [];
 export function Workbench({video,source,shots,selected,audio,summary,busy,onSelect,onAnalyze,detail,selections,ensureProject,onSelectionSubmit}:{video:VideoInfo|null;source:string;shots:Shot[];selected:Shot|null;audio?:AudioAnalysis;summary?:RhythmSummary;busy:boolean;onSelect:(shot:Shot)=>void;onAnalyze:()=>void;detail:(onSeek:(time:number)=>void)=>ReactNode;selections:ReturnType<typeof useSelectionRecords>;ensureProject:()=>Promise<number>;onSelectionSubmit:(request:SelectionRequest)=>Promise<void>}){
  const [showRecords,setShowRecords]=useState(false);
  useEffect(()=>{if(selections.selected)setShowRecords(true)},[selections.selected?.id]);
@@ -19,31 +23,40 @@ export function Workbench({video,source,shots,selected,audio,summary,busy,onSele
  const play=(start:number,end:number)=>setPlayRange(previous=>({start,end,sequence:(previous?.sequence??0)+1}));
  const [layout,setLayout]=useState(()=>loadLayout(localStorage));const [playhead,setPlayhead]=useState(0);const [seek,setSeek]=useState({time:0,sequence:0});
  const [range,setRange]=useState(()=>({start:0,end:Math.min(video?.duration??0,5)}));
- const [index,setIndex]=useState<BrowseScene[]>([]),[scanError,setScanError]=useState(''),[attempt,setAttempt]=useState(0);
+ const [loadedIndex,setIndex]=useState<{source:string;scenes:BrowseScene[]}|null>(null),[scanError,setScanError]=useState(''),[attempt,setAttempt]=useState(0);
+ const index=loadedIndex?.source===source?loadedIndex.scenes:emptyIndex;
  const [preview,setPreview]=useState<BrowseScene|null>(null);
+ const [inspected,setInspected]=useState<{source:string;cut:number}|{source:string;panel:string}|null>(null);
+ useEffect(()=>{if(selections.selected)setInspected(null)},[selections.selected?.id]);
  const needsIndex=Boolean(source&&video&&!shots.length);
  useEffect(()=>{
   if(!needsIndex)return;
   let current=true;
   setScanError('');
   void api.sceneIndex(source).then(result=>{
-    if(current&&result.video_source_id===source)setIndex(result.scenes);
+    if(current&&result.video_source_id===source)setIndex({source,scenes:result.scenes});
   }).catch(err=>{if(current)setScanError(`分镜未完成，可继续手动选段。 ${String(err)}`)});
   return ()=>{current=false};
  },[source,needsIndex,attempt]);
- const scenes=useMemo(()=>shots.length?shots.map(shot=>({shot_id:shot.shot_id,...shot.time,beat_sync:shot.rhythm?.beat_sync})):index,[shots,index]);
+ const scenes=useMemo(()=>shots.length?shots.map(shot=>({shot_id:shot.shot_id,...shot.time,beat_sync:shot.rhythm?.beat_sync,
+  transition_in:shot.provider_versions?.scene_transition_in,panel_events:shot.provider_versions?.panel_events})):index,[shots,index]);
+ const transition=inspected?.source===source&&'cut' in inspected?scenes.find(scene=>scene.transition_in?.cut===inspected.cut)?.transition_in:undefined;
+ const panel=useMemo(()=>inspected?.source===source&&'panel' in inspected
+  ?scenes.flatMap(scene=>scene.panel_events??[]).find(event=>panelKey(event)===inspected.panel):undefined,[inspected,source,scenes]);
  const duration=needsIndex&&index.length?index[index.length-1].end:video?.duration??0;
  useEffect(()=>{saveLayout(localStorage,layout)},[layout]);
  useEffect(()=>{
   const time=selected?.time.start??0;
-  setPlayhead(time);setPlayRange(null);setSeek(s=>({time,sequence:s.sequence+1}));
+  setPlayhead(time);setPlayRange(null);setInspected(null);setSeek(s=>({time,sequence:s.sequence+1}));
  },[source,selected?.library_id,selected?.shot_id]);
  const changeRange=(value:{start:number;end:number})=>{setRange(value);setPlayRange(null)};
  const pick=(scene:BrowseScene,shot?:Shot)=>{
+  setInspected(null);
   changeRange({start:scene.start,end:scene.end});selections.clear();seekPreview(scene.start);
   if(shot){setPreview(null);onSelect(shot)}else{setPreview(scene)}
  };
  const openRecord=async(id:string)=>{
+  setInspected(null);
   const marker=selections.markers.find(item=>item.id===id);
   const record=await selections.choose(id);
   if(marker&&record&&record.source_available!==false){
@@ -81,8 +94,10 @@ export function Workbench({video,source,shots,selected,audio,summary,busy,onSele
  <div role="separator" aria-label="调整镜头面板宽度" tabIndex={0} className="splitter vertical" {...splitter('leftWidth',1)}/>
  <section className="panel preview-panel"><h2><Icon name="play" size={13}/><span className="panel-title">预览</span> <small>{video?.filename}</small><span className="tc playhead-tc">{playhead.toFixed(3)} 秒</span></h2><PreviewPanel ref={player} source={source} seekRequest={seek} onTimeChange={setPlayhead} playRange={playRange} onRangeExit={()=>setPlayRange(null)}/></section>
  <div role="separator" aria-label="调整详情面板宽度" tabIndex={0} className="splitter vertical" {...splitter('rightWidth',-1)}/>
- <aside className={`panel inspector ${layout.rightCollapsed?'collapsed':''}`}><h2><Icon name="layers" size={14}/><span className="panel-title">{selections.selected?'局部分析详情':'镜头详情'}</span></h2>
+ <aside className={`panel inspector ${layout.rightCollapsed?'collapsed':''}`}><h2><Icon name="layers" size={14}/><span className="panel-title">{selections.selected?'局部分析详情':panel?'换画详情':transition?'转场详情':'镜头详情'}</span></h2>
   {!layout.rightCollapsed&&<div className="panel-scroll">{selections.selected?<SelectionDetail key={selections.selected.id} record={selections.selected} onPlay={playRecord} onSeek={seekRecord} onRetry={retry} busy={busy} onClose={selections.clear}/>
+   :panel?<section className="selection-detail" aria-label="换画详情"><PanelReview event={panel} onSeek={seekPreview} onPlay={play}/></section>
+   :transition?<TransitionDetails transition={transition} onSeek={seekPreview} onPlay={play}/>
    :!shots.length&&preview?<section className="browse-inspector"><h3 className="mono">{preview.shot_id}</h3>
      <img alt={`${preview.shot_id} 分镜预览`} src={api.sceneThumbnailUrl(source,preview)}/>
      <p className="muted">{preview.start.toFixed(3)} — {preview.end.toFixed(3)} 秒 · 待分析</p></section>
@@ -93,6 +108,8 @@ export function Workbench({video,source,shots,selected,audio,summary,busy,onSele
      selectedScene={selected?.time??preview}
      playhead={playhead} seekRequest={seek} disabled={busy||!source} onSeek={source?seekPreview:undefined}
      onRangeChange={changeRange} onOpenRecord={openRecord}
+     activePanel={panel&&panelKey(panel)} onPickPanel={event=>{selections.clear();changeRange({start:event.start,end:event.end});seekPreview(frameReviewTime(event.start,event.end));setInspected({source,panel:panelKey(event)});setLayout(value=>value.rightCollapsed?{...value,rightCollapsed:false}:value)}}
+     onPickTransition={event=>{selections.clear();setInspected({source,cut:event.cut});setLayout(value=>value.rightCollapsed?{...value,rightCollapsed:false}:value)}}
      onPickScene={item=>{const i=scenes.findIndex(scene=>scene===item);if(i>=0)pick(scenes[i],shots[i])}}/>
  </RhythmPanel>:<div className="empty-state"><Icon name="wave" size={26}/><p><strong>镜头与音频时间轴</strong><br/>导入视频后可浏览和选段</p></div>}</section></div>
 }
