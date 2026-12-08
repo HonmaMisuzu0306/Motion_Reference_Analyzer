@@ -26,16 +26,20 @@ def test_cv_excludes_end_and_ocr_uses_real_unique_pts(tmp_path):
     assert sample_range_frames(vfr, .05, .10, 3) == []
 
 
-def test_short_range_has_source_onsets_without_inventing_bpm(tmp_path):
+def test_selected_waveform_and_beats_stay_on_the_source_clock(tmp_path):
     path = write_av_video(tmp_path / 'delayed.mp4', origin=10, offset=1.25, duration=16)
     result = analyze_range_audio(path, 2, 6)
     assert result.status == 'insufficient' and result.tempo_bpm is None and result.beat_times == []
     assert result.duration == pytest.approx(4) and result.waveform
     assert all(2 <= p.time < 6 for p in result.waveform)
-    assert result.onset_times[0] == pytest.approx(2.25, abs=.08)
+    assert result.onset_times == [] and result.message == '未检测到足够节拍'
+    assert next(p.time for p in result.waveform if p.rms > .01) == pytest.approx(2.25, abs=.08)
+    tiny = analyze_range_audio(path, 2.25, 2.28)
+    assert tiny.status == 'insufficient' and any(p.rms > .01 for p in tiny.waveform)
     longer = analyze_range_audio(path, 2, 14)
     assert longer.status == 'ok' and longer.tempo_bpm == pytest.approx(120, abs=4)
     assert longer.beat_times and all(2 <= t < 14 for t in longer.beat_times)
+    assert longer.onset_times == [] and longer.message == ''
 
 
 @pytest.mark.parametrize('audio,silent,status', [(False, False, 'no_audio'), (True, True, 'silent')])

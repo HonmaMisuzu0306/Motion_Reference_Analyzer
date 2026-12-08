@@ -5,7 +5,6 @@ from pathlib import Path
 
 from PIL import Image
 
-from audio.rhythm import apply_rhythm
 from cv import analyze_shot_motion, fuse_motion
 from cv.cache import CV_ALGORITHM_VERSION
 from ocr import OCRCache, ShotOCRAnalyzer, create_ocr_provider
@@ -20,6 +19,7 @@ from selection.media import analyze_range_audio, detect_range_scenes, sample_ran
 from selection.models import JobSnapshot
 from selection.static import STATIC_PROMPT_VERSION, StaticVisionAnalysis, static_recipe
 from video.scene_features import SCENE_DETECT_VERSION
+from video.timing import VIDEO_CLOCK_VERSION
 from vision.analyzer import ShotAnalyzer, update_shot_with_analysis
 from vision.cache import VisionCache
 from vision.factory import create_vision_provider
@@ -112,7 +112,7 @@ def run_selection(snapshot: JobSnapshot, report) -> dict:
     provider, ocr = create_vision_provider(config), create_ocr_provider(config)
     versions = {'pipeline': PIPELINE_VERSION, 'vision': provider.get_model_info(), 'ocr': ocr.get_model_info(),
                 'prompt': STATIC_PROMPT_VERSION if request.kind == 'frame' else PROMPT_VERSION,
-                'video_clock': {'version': 'video-relative-v1'}, 'sampling': 'actual-pts-half-open-v1'}
+                'video_clock': {'version': VIDEO_CLOCK_VERSION}, 'sampling': 'actual-pts-half-open-v1'}
     versions['model_identity'] = snapshot.model_identity
     if request.kind == 'clip':
         versions['scene_detection'] = SCENE_DETECT_VERSION
@@ -154,7 +154,7 @@ def run_selection(snapshot: JobSnapshot, report) -> dict:
         result['frame'] = {**analysis.model_dump(), 'image': 'frame.png',
                            'text_regions': [r.model_dump() for r in regions],
                            'ae_recipe': static_recipe(analysis, regions)}
-        warnings.append('单帧仅分析静态信息；运动、转场、动画和节奏不适用')
+        warnings.append('单帧仅分析静态信息，运动、转场和动画不适用')
     else:
         ranges = _measure_clip(snapshot, result, report)
         shots, identities, static_analyses = [], {}, {}
@@ -226,17 +226,16 @@ def run_selection(snapshot: JobSnapshot, report) -> dict:
                 # A track from one timestamp provides no temporal evidence.
                 shot.typography_tracks = []
             shots.append(shot)
-        report('audio', 0, 1, '分析选区音频与切镜节奏')
+        report('audio', 0, 1, '分析选区波形与节拍')
         audio = analyze_range_audio(snapshot.source_path, request.start, request.end,
                                      sample_rate=config.audio_sample_rate, hop_length=config.audio_hop_length)
-        rhythm = apply_rhythm(shots, audio, config.beat_sync_tolerance_ms)
         if audio.status != 'ok':
             warnings.append(audio.message)
         for shot in shots:
             shot.ae_recipe = (static_recipe(static_analyses.get(shot.shot_id, StaticVisionAnalysis()), shot.text_regions)
                               if len(identities[shot.shot_id]) == 1 else generate_ae_recipe(shot.model_dump()))
         result.update(shots=[{**s.model_dump(), 'frame_identities': identities[s.shot_id]} for s in shots],
-                      audio=audio.model_dump(), rhythm_summary=rhythm.model_dump())
+                      audio=audio.model_dump())
     report('saving', 1, 1, '保存独立分析记录')
     return result
 

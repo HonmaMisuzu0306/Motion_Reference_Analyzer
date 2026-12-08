@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type LibraryProject, type LibraryShot, type LibraryShotDetail, type Tag } from "../services/api";
 import "./LibraryView.css";
 import { Icon } from "../design/icons";
-import { CutRhythmView } from "./RhythmPanel";
 import { MotionTrajectoryView } from './MotionTrajectoryView';
 import { AnimationPlanView } from './AnimationPlanView';
 
@@ -182,7 +181,6 @@ export function LibraryView({ onLoadProject, busy = false, onLoadingChange }: {
           <section className="inspector-block"><h4>自动标签</h4><div className="shot-card-tags">{detail.automatic_tags.map(t => <span key={t} className="tag-chip">{t}</span>)}{!detail.automatic_tags.length && <span className="muted">无</span>}</div>
           <h4>手动标签</h4><div className="shot-card-tags">{detail.manual_tags.map(t => <button key={t} className="tag-chip removable" disabled={savingTags} onClick={() => updateTags(detail.manual_tags.filter(n => n !== t))}>{t} ×</button>)}</div>
           <div className="tag-editor"><input aria-label="新增手动标签" disabled={savingTags} value={tagName} onChange={e => setTagName(e.target.value)} placeholder="新增手动标签" onKeyDown={e => { if (e.key === "Enter") void createTag(); }} /><button className="sm" disabled={savingTags} onClick={createTag}><Icon name="plus" size={13}/>添加</button></div></section>
-          <section className="inspector-block"><h4>切镜节奏</h4><CutRhythmView rhythm={detail.rhythm} /></section>
           <section className="inspector-block"><h4>画面观察</h4>{(detail.provider_versions.vision as {provider?:string}|undefined)?.provider==='disabled'&&<p className='muted'>基础分析已省略视觉、OCR 和排版语义模型</p>}<AnalysisFields value={detail.observations}/></section>
           <details open><summary>运动分析</summary><MotionTrajectoryView measured={detail.measured_motion} shotStart={detail.start_time} shotEnd={detail.end_time}/><AnalysisFields value={{semantic:detail.motion,measured:detail.measured_motion,summary:detail.motion_summary}}/></details>
           <details open><summary>文字与排版分析</summary>{detail.typography_tracks.map(t => <div key={t.track_id}><strong>{t.canonical_text}</strong><p>{labelValue('motion',t.movement)} / {labelValue('appearance',t.appearance)} · {t.frame_count} 帧</p><p>{labelValue('role',t.typography_analysis?.role)} · {labelValue('style',t.typography_analysis?.style_family)} · {labelValue('color',t.typography_analysis?.dominant_color)}</p><p>画面观察: {t.typography_analysis?.observations.join("; ") || "暂无"}</p><p>AE 实现推测: {t.typography_analysis?.ae_hypothesis.join("; ") || "暂无"}</p></div>)}</details>

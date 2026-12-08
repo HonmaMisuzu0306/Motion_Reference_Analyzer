@@ -1,5 +1,6 @@
 import { useState, type ComponentProps } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { SelectionControls } from './SelectionControls';
 import { SelectionTimeline, type RangeTimelineProps } from './SelectionTimeline';
@@ -40,23 +41,118 @@ function selectedRange() {
  return ['入点（秒）','出点（秒）'].map(label=>(screen.getByLabelText(label) as HTMLInputElement).valueAsNumber);
 }
 
+function frameAt(time: number, pts: number) {
+  return {source_hash:'hash', stream_index:0, pts, time_base_num:1, time_base_den:90_000,
+    video_origin:0, requested_time:time, actual_time:time};
+}
+
+function chooseFrameMode() {
+  fireEvent.click(screen.getByRole('button', {name:'单帧'}));
+  return screen.getByRole('button', {name:'分析此帧'});
+}
+
+function openClipMenu() {
+  const summary = screen.getByLabelText('片段更多操作');
+  fireEvent.click(summary);
+  return summary.closest('details')!;
+}
+
 describe('局部分析选择', () => {
- it('分析当前帧一次点击定位并提交同一准确帧',async()=>{
+ it('片段模式默认显示，单帧模式一次点击即分析准确呈现帧', async () => {
   const frame={source_hash:'hash',stream_index:0,pts:24,time_base_num:1,time_base_den:24,video_origin:0,requested_time:1.03,actual_time:1};
   const locate=vi.spyOn(api,'framePosition').mockResolvedValue({frame,preview_token:'token',preview_url:'/preview'});
-  const capture=vi.fn().mockResolvedValue(1.03),submit=vi.fn().mockResolvedValue(undefined);
+  const capture=vi.fn().mockResolvedValue({presentedTime:1.03}),submit=vi.fn().mockResolvedValue(undefined);
   render(<ControlledSelection captureTime={capture} onSubmit={submit}/>);
-  fireEvent.click(screen.getByRole('button',{name:'分析当前帧'}));
+  expect(screen.getByRole('button',{name:'片段'}).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.queryByLabelText('单帧时间（秒）')).toBeNull();
+  const analyze = chooseFrameMode();
+  expect(screen.queryByLabelText('入点（秒）')).toBeNull();
+  fireEvent.click(analyze);
   await waitFor(()=>expect(submit).toHaveBeenCalledWith({kind:'frame',frame,preview_token:'token'}));
-  expect(capture).toHaveBeenCalledTimes(1);expect(locate).toHaveBeenCalledTimes(1);locate.mockRestore();
+  expect(capture).toHaveBeenCalledTimes(1);
+  expect(locate.mock.calls).toEqual([[1, 1.03, undefined, 'presented']]);
+  locate.mockRestore();
+ });
+ it('关闭预览仍可分析锁定帧，再抓取时重新显示预览', async () => {
+  const frame = frameAt(1.233333333333, 111000);
+  const locate = vi.spyOn(api, 'framePosition').mockResolvedValue({frame, preview_token:'locked', preview_url:'/locked'});
+  const capture = vi.fn().mockResolvedValue(1.234), submit = vi.fn();
+  render(<ControlledSelection captureTime={capture} onSubmit={submit}/>);
+  const analyze = chooseFrameMode();
+  fireEvent.click(screen.getByRole('button', {name:'抓取当前帧'}));
+  expect(await screen.findByRole('img', {name:'锁定帧预览'})).toBeTruthy();
+  expect(screen.getByText('00:01.233')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', {name:'关闭单帧预览'}));
+  expect(screen.queryByRole('img', {name:'锁定帧预览'})).toBeNull();
+  fireEvent.click(analyze);
+  await waitFor(() => expect(submit.mock.calls).toEqual([[{kind:'frame', frame, preview_token:'locked'}]]));
+  expect(locate.mock.calls).toEqual([[1, 1.234]]);
+  expect(screen.queryByRole('img', {name:'锁定帧预览'})).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name:'抓取当前帧'}));
+  expect(await screen.findByRole('img', {name:'锁定帧预览'})).toBeTruthy();
+  expect(capture).toHaveBeenCalledTimes(2);
+  locate.mockRestore();
+ });
+ it('首次步进以预览呈现帧的 PTS 为准，后续使用锁定帧的 PTS', async () => {
+  const anchor = frameAt(3.9999999, 359999), next = frameAt(4.04, 363600);
+  const locate = vi.spyOn(api, 'framePosition')
+    .mockResolvedValueOnce({frame:anchor, preview_token:'anchor', preview_url:'/anchor'})
+    .mockResolvedValueOnce({frame:next, preview_token:'next', preview_url:'/next'})
+    .mockResolvedValueOnce({frame:anchor, preview_token:'anchor', preview_url:'/anchor'});
+  const capture = vi.fn().mockResolvedValue({presentedTime:4});
+  render(<ControlledSelection playhead={4} captureTime={capture}/>);
+  chooseFrameMode();
+  fireEvent.click(screen.getByRole('button', {name:'下一帧'}));
+  expect(await screen.findByText('00:04.040')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', {name:'上一帧'}));
+  expect(await screen.findByText('00:04.000')).toBeTruthy();
+  expect(locate.mock.calls).toEqual([
+    [1, 4, undefined, 'presented'], [1, anchor.actual_time, anchor.pts, 'next'],
+    [1, next.actual_time, next.pts, 'previous'],
+  ]);
+  expect(capture).toHaveBeenCalledTimes(1);
+  locate.mockRestore();
+ });
+ it('秒字段限制三位小数，回车和移出焦点均可定位', async () => {
+  const frame = frameAt(5.123, 461070);
+  const locate = vi.spyOn(api, 'framePosition').mockResolvedValue({frame, preview_token:'typed', preview_url:'/typed'});
+  const user = userEvent.setup();
+  render(<ControlledSelection/>);
+  chooseFrameMode();
+  const input = screen.getByRole<HTMLInputElement>('textbox', {name:'单帧时间（秒）'});
+  await user.clear(input);
+  await user.type(input, '5.1234{Enter}');
+  expect(await screen.findByText('00:05.123')).toBeTruthy();
+  expect(input.value).toBe('5.123');
+  expect(locate.mock.calls).toEqual([[1, 5.123]]);
+  await user.clear(input);
+  await user.type(input, '6.5');
+  await user.tab();
+  await waitFor(() => expect(locate.mock.calls).toEqual([[1, 5.123], [1, 6.5]]));
+  locate.mockRestore();
+ });
+ it('直接点击分析时，未确认的秒输入不会抢占当前帧操作', async () => {
+  const frame = frameAt(9.2, 828000);
+  const locate = vi.spyOn(api, 'framePosition').mockResolvedValue({frame, preview_token:'current', preview_url:'/current'});
+  const capture = vi.fn().mockResolvedValue(9.2), submit = vi.fn(), user = userEvent.setup();
+  render(<ControlledSelection captureTime={capture} onSubmit={submit}/>);
+  const analyze = chooseFrameMode();
+  const input = screen.getByRole('textbox', {name:'单帧时间（秒）'});
+  await user.clear(input);
+  await user.type(input, '7.2');
+  await user.click(analyze);
+  await waitFor(() => expect(submit.mock.calls).toEqual([[{kind:'frame', frame, preview_token:'current'}]]));
+  expect(locate.mock.calls).toEqual([[1, 9.2]]);
+  expect(capture).toHaveBeenCalledTimes(1);
+  locate.mockRestore();
  });
  it('切换源文件后忽略上一文件仍在等待的取帧操作',async()=>{
   let captured!: (time:number)=>void;
   const capture=()=>new Promise<number>(resolve=>{captured=resolve});
   const ensure=vi.fn().mockResolvedValue(1),submit=vi.fn();
-  const view=render(<ControlledSelection key="old" captureTime={capture} ensureProject={ensure} onSubmit={submit}/>);
-  fireEvent.click(screen.getByRole('button',{name:'分析当前帧'}));
-  view.rerender(<ControlledSelection key="new" source="other" ensureProject={ensure} onSubmit={submit}/>);
+  const view=render(<ControlledSelection captureTime={capture} ensureProject={ensure} onSubmit={submit}/>);
+  fireEvent.click(chooseFrameMode());
+  view.rerender(<ControlledSelection source="other" ensureProject={ensure} onSubmit={submit}/>);
   await act(async()=>captured(1));
   expect(ensure).not.toHaveBeenCalled();
   expect(submit).not.toHaveBeenCalled();
@@ -74,7 +170,7 @@ describe('局部分析选择', () => {
   render(<ControlledSelection playhead={10} captureTime={async()=>10} onSubmit={submit}/>);
   fireEvent.click(screen.getByRole('button',{name:'设为入点'}));
   fireEvent.change(screen.getByLabelText('出点（秒）'),{target:{value:'13.5'}});
-  fireEvent.click(screen.getByRole('button',{name:'分析选区'}));
+  fireEvent.click(screen.getByRole('button',{name:'分析片段'}));
   await waitFor(()=>expect(submit).toHaveBeenCalledWith({kind:'clip',start:10,end:13.5}));
   expect((screen.getByLabelText('入点（秒）') as HTMLInputElement).value).toBe('10');
  });
@@ -87,17 +183,33 @@ describe('局部分析选择', () => {
  it('短选区可单独测量叠化，超出六秒仍可分析普通片段', async()=>{
   const submit=vi.fn().mockResolvedValue(undefined);
   render(<ControlledSelection onSubmit={submit}/>);
-  const measure=screen.getByRole('button',{name:'测量叠化'}) as HTMLButtonElement;
+  const menu = openClipMenu();
+  expect(screen.getByText('两端各留至少 0.15 秒静帧，仅本地像素测算')).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>('button', {name:'对齐当前镜头范围'}).disabled).toBe(true);
+  const measure=screen.getByRole('button',{name:'叠化曲线测量（6秒内）'}) as HTMLButtonElement;
   fireEvent.click(measure);
   await waitFor(()=>expect(submit).toHaveBeenCalledWith({kind:'clip',start:0,end:5,measurement:'opacity_blend'}));
+  expect(menu.open).toBe(false);
   fireEvent.change(screen.getByLabelText('出点（秒）'),{target:{value:'7'}});
   expect(measure.disabled).toBe(true);
-  expect((screen.getByRole('button',{name:'分析选区'}) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole('button',{name:'分析片段'}) as HTMLButtonElement).disabled).toBe(false);
+ });
+ it('对齐镜头可修复无效范围，更多操作独立可打开', () => {
+  render(<ControlledSelection initialRange={{start:8, end:4}} selected={{time:{start:3, end:6}}}/>);
+  expect(screen.getByText('出点必须晚于入点').getAttribute('role')).toBe('status');
+  expect(screen.queryByText(/共 .* 秒/)).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>('button', {name:'分析片段'}).disabled).toBe(true);
+  const menu = openClipMenu();
+  expect(menu.open).toBe(true);
+  fireEvent.click(screen.getByRole('button', {name:'对齐当前镜头范围'}));
+  expect(menu.open).toBe(false);
+  expect(selectedRange()).toEqual([3, 6]);
+  expect(screen.getByText('共 3.00 秒')).toBeTruthy();
  });
  it('忙碌期间禁用提交',()=>{
   render(<ControlledSelection busy/>);
-  expect((screen.getByRole('button',{name:'分析选区'}) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByRole('button',{name:'分析单帧'}) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button',{name:'分析片段'}) as HTMLButtonElement).disabled).toBe(true);
+  expect((chooseFrameMode() as HTMLButtonElement).disabled).toBe(true);
  });
  it('点击切点选中从该点开始的镜头，只定位视频',()=>{
   const seek=vi.fn(), submit=vi.fn();
@@ -126,9 +238,9 @@ describe('局部分析选择', () => {
   const pointer=timelinePointer();
   pointer('pointerdown',320);pointer('pointermove',240);pointer('pointerup',240);
   expect(selectedRange()).toEqual([2,3]);
-  expect(screen.getByText(/4 个镜头/)).toBeTruthy();
+  expect(screen.getByText('共 1.00 秒 · 跨 4 个镜头')).toBeTruthy();
   expect(submit).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button',{name:'分析选区'}));
+  fireEvent.click(screen.getByRole('button',{name:'分析片段'}));
   await waitFor(()=>expect(submit).toHaveBeenCalledWith({kind:'clip',start:2,end:3}));
   expect(submit).toHaveBeenCalledTimes(1);
  });
@@ -137,8 +249,8 @@ describe('局部分析选择', () => {
   const pointer=timelinePointer();
   pointer('pointerdown',80);pointer('pointerup',430);
   expect(selectedRange()).toEqual([10,80]);
-  expect(screen.getByText(/片段最长为60秒/)).toBeTruthy();
-  expect((screen.getByRole('button',{name:'分析选区'}) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText('选区不能超过 60 秒')).toBeTruthy();
+  expect((screen.getByRole('button',{name:'分析片段'}) as HTMLButtonElement).disabled).toBe(true);
  });
  it('取消拖选不会提交暂选区或改变播放位置',()=>{
   const seek=vi.fn();
@@ -175,6 +287,6 @@ describe('局部分析选择', () => {
   fireEvent.click(screen.getByRole('button',{name:/打开单帧记录/}));
   expect(open.mock.calls).toEqual([['clip-1'],['frame-1']]);
   expect(submit).not.toHaveBeenCalled();
-  expect((screen.getByRole('button',{name:'分析选区'}) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button',{name:'分析片段'}) as HTMLButtonElement).disabled).toBe(true);
  });
 });

@@ -60,7 +60,7 @@ def write_av_video(path, *, audio=True, silent=False, offset=0.0, duration=8, cu
     return path
 
 
-def test_real_clicks_detect_120_bpm_and_onsets(tmp_path):
+def test_real_clicks_detect_120_bpm_and_waveform(tmp_path):
     from audio.analyzer import analyze_audio
 
     path = write_wav(tmp_path / 'click.wav', click_signal())
@@ -68,7 +68,7 @@ def test_real_clicks_detect_120_bpm_and_onsets(tmp_path):
     assert result.status == 'ok'
     assert result.tempo_bpm == pytest.approx(120, abs=4)
     assert len(result.beat_times) >= 18
-    assert len(result.onset_times) >= 21
+    assert result.onset_times == [] and result.message == ''
     assert min(abs(t - 5) for t in result.beat_times) < .08
     assert result.beat_times == sorted(set(result.beat_times))
     assert result.waveform and max(p.rms for p in result.waveform) > 0
@@ -83,6 +83,9 @@ def test_silence_and_short_audio_do_not_invent_beats(tmp_path, y, status):
     result = analyze_audio(write_wav(tmp_path / 'input.wav', y))
     assert result.status == status
     assert result.beat_times == [] and result.tempo_bpm is None
+    assert result.waveform and result.onset_times == []
+    if status == 'insufficient':
+        assert result.message == '未检测到足够节拍'
 
 
 def test_no_audio_video_and_corrupt_media_have_distinct_states(tmp_path):
@@ -100,7 +103,7 @@ def test_delayed_audio_remains_on_video_clock(tmp_path):
     result = analyze_audio(write_av_video(tmp_path / 'late.mp4', offset=1.25))
     assert result.status == 'ok'
     # First click at 0.5 relative to the audio, hence 1.75 on the video timeline.
-    assert result.onset_times[0] == pytest.approx(1.75, abs=.08)
+    assert next(p.time for p in result.waveform if p.rms > .01) == pytest.approx(1.75, abs=.08)
     assert min(abs(t - 3.25) for t in result.beat_times) < .08
     assert all(p.rms == 0 for p in result.waveform if p.time < 1.1)
 
@@ -133,19 +136,3 @@ def test_cache_uses_content_config_and_recovers_from_corruption(tmp_path, monkey
     for file in cache.cache_dir.glob('*.json'):
         file.write_text('{broken', encoding='utf-8')
     assert not analyze_audio(path, cache=cache).cache_hit
-
-
-def test_cut_matching_signed_delta_threshold_ties_and_no_beats():
-    from audio.rhythm import match_cut
-    from schemas.audio import AudioAnalysis
-
-    audio = AudioAnalysis(status='ok', beat_times=[1, 1.5, 2], onset_times=[1.2])
-    assert match_cut(1.024, audio).delta_ms == 24
-    assert match_cut(1.024, audio).beat_sync is True
-    assert match_cut(.95, audio).delta_ms == -50
-    assert match_cut(1.08, audio).beat_sync is True
-    assert match_cut(1.081, audio).beat_sync is False
-    assert match_cut(1.25, audio).nearest_beat == 1  # deterministic earlier tie
-    empty = match_cut(1.2, AudioAnalysis(status='ok', onset_times=[1.2]))
-    assert empty.nearest_beat is None and empty.beat_sync is None
-    assert empty.nearest_onset == 1.2  # onset never stands in for a beat

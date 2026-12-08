@@ -1,4 +1,4 @@
-"""Content-addressed whole-media cache; cut matching stays outside this cache."""
+"""Content-addressed cache for whole-video audio analysis."""
 import hashlib
 import json
 import re

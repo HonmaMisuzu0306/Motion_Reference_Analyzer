@@ -64,9 +64,11 @@ def test_clip_separates_cross_cut_motion_and_retains_source_coordinates(tmp_path
     request = SelectionRequest(kind='clip', start=.9, end=3.1)
     result = run_selection(snapshot(tmp_path, path, request), lambda *args: None)
     assert [(s['time']['start'], s['time']['end']) for s in result['shots']] == [(.9, 1), (1, 2), (2, 3), (3, 3.1)]
-    assert result['shots'][0]['rhythm']['status'] == 'not_cut'
+    assert 'rhythm_summary' not in result
+    assert result['audio']['waveform'] and result['audio']['onset_times'] == []
     assert result['audio']['tempo_bpm'] is None and result['audio']['beat_times'] == []
     for shot in result['shots']:
+        assert 'rhythm' not in shot and 'timing' not in shot['ae_recipe']
         assert all(shot['time']['start'] <= f['actual_time'] < shot['time']['end'] for f in shot['frame_identities'])
         assert all(Path(tmp_path / 'assets/shots' / shot['shot_id'] / f).exists() for f in shot['frames'])
         assert all(shot['time']['start'] <= r['frame_timestamp'] < shot['time']['end'] for r in shot['text_regions'])

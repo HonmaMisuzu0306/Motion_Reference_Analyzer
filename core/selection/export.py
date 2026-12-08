@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Literal
 
 from recipe.ae_recipe import has_global_totals
-from recipe.report import animation_plan_markdown
+from recipe.report import animation_plan_markdown, audio_overview_markdown
 from selection.blend_color import color_advice
 
 
@@ -28,14 +28,14 @@ def export_selection(record: dict, format: Literal['json', 'markdown'], director
                  f"- 源视频 SHA256：{record['source_hash']}"]
         if record['kind'] == 'frame':
             lines.extend([f"- 实际源时间：{time.get('actual_time', 0):.3f} 秒；PTS：{time.get('pts', '')}",
-                          '- 能力限制：仅静态构图、文字、色彩与效果；运动、转场、动画和节奏不适用'])
+                          '- 单帧分析包含静态构图、文字、色彩与效果。'])
         else:
             lines.append(f"- 源范围：[{time.get('start', 0):.3f}, {time.get('end', 0):.3f}) 秒")
             if result.get('measurement') == 'opacity_blend':
                 if result.get('measurement_message'):
                     lines.extend(['', result['measurement_message']])
             else:
-                lines.append('- 范围采用半开区间；入点不是切镜；短于8秒不估计BPM')
+                lines.extend(audio_overview_markdown(result.get('audio', {})))
             blend = result.get('opacity_blend')
             if blend:
                 lines.extend(['', '## 叠化 · AE 顶层不透明度', '',

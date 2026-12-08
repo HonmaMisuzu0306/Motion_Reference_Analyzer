@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { Workbench } from './Workbench';
 import { api, type Shot, type VideoInfo } from '../services/api';
 import type { SelectionRecord } from '../selection/selection';
+import { DEFAULT_LAYOUT } from './layout';
 
 vi.mock('../services/api', async importOriginal => {
   const original = await importOriginal<typeof import('../services/api')>();
@@ -30,16 +31,17 @@ it.each(['browse', 'analyzed'])('从%s镜头恢复转场，整段直接使用现
   })) : [];
   const submit = vi.fn().mockResolvedValue(undefined);
   render(<Workbench video={video} source="source" shots={shots} selected={null} busy={false}
+    layout={DEFAULT_LAYOUT} setLayout={vi.fn()}
     onSelect={vi.fn()} onAnalyze={vi.fn()} detail={()=>null} ensureProject={async()=>1} onSelectionSubmit={submit}
     selections={{items:[],total:0,selected:null,error:'',busy:false,choose:vi.fn(),created:vi.fn(),more:vi.fn(),clear:vi.fn(),markers:[]}}/>);
-  fireEvent.click(await screen.findByRole('button', {name:'选取转场 [00:08.000, 00:12.000)'}));
+  fireEvent.click(await screen.findByRole('button', {name:'选取转场 00:08.000 – 00:12.000'}));
   const details = screen.getByRole('region', {name:'转场详情'});
   expect(within(details).getByText(/源区间 \[8.000, 12.000\) 秒 · 时长 4.000 秒/)).toBeTruthy();
   fireEvent.click(within(details).getByRole('button', {name:'回看切点 10.000 秒'}));
   expect(screen.getByRole('slider', {name:'播放头'}).getAttribute('aria-valuenow')).toBe('10');
   expect((screen.getByLabelText('入点（秒）') as HTMLInputElement).value).toBe('8');
   expect((screen.getByLabelText('出点（秒）') as HTMLInputElement).value).toBe('12');
-  fireEvent.click(screen.getByRole('button', {name:'分析选区'}));
+  fireEvent.click(screen.getByRole('button', {name:'分析片段'}));
   await waitFor(()=>expect(submit).toHaveBeenCalledWith({kind:'clip',start:8,end:12}));
   const browser = screen.getByRole('complementary', {name:'镜头浏览'});
   expect(within(browser).getAllByRole('button', {name:/S[12]/})).toHaveLength(2);
@@ -54,11 +56,12 @@ it('同路径区间更新采用新详情，切素材和打开局部记录清除�
     result:{schema_version:1,kind:'clip',source_hash:'hash',time:{start:6,end:14},warnings:[]},progress:{},error:'',warnings:[],created_at:'2026-11-18T00:00:00Z'};
   const choose=vi.fn().mockResolvedValue(record);
   const props={video,source:'source',shots:analyzedShots(),selected:null,busy:false,onSelect:vi.fn(),onAnalyze:vi.fn(),
+    layout:DEFAULT_LAYOUT,setLayout:vi.fn(),
     detail:()=>null,ensureProject:async()=>1,onSelectionSubmit:vi.fn(),
     selections:{items:[],total:0,selected:null,error:'',busy:false,choose,created:vi.fn(),more:vi.fn(),clear:vi.fn(),
       markers:[{id:'saved',kind:'clip' as const,start:6,end:14}]}};
   const view=render(<Workbench {...props}/>);
-  fireEvent.click(screen.getByRole('button',{name:'选取转场 [00:08.000, 00:12.000)'}));
+  fireEvent.click(screen.getByRole('button',{name:'选取转场 00:08.000 – 00:12.000'}));
   expect(screen.getByRole('region',{name:'转场详情'}).textContent).toContain('时长 4.000 秒');
   view.rerender(<Workbench {...props} shots={analyzedShots({...transition,end:13})}/>);
   expect(screen.getByRole('region',{name:'转场详情'}).textContent).toContain('源区间 [8.000, 13.000) 秒 · 时长 5.000 秒');
@@ -66,7 +69,7 @@ it('同路径区间更新采用新详情，切素材和打开局部记录清除�
   expect(screen.queryByRole('region',{name:'转场详情'})).toBeNull();
   view.rerender(<Workbench {...props}/>);
   expect(screen.queryByRole('region',{name:'转场详情'})).toBeNull();
-  fireEvent.click(screen.getByRole('button',{name:'选取转场 [00:08.000, 00:12.000)'}));
+  fireEvent.click(screen.getByRole('button',{name:'选取转场 00:08.000 – 00:12.000'}));
   fireEvent.click(screen.getByRole('button',{name:/打开片段记录/}));
   await waitFor(()=>expect(choose).toHaveBeenCalledWith('saved'));
   expect(screen.queryByRole('region',{name:'转场详情'})).toBeNull();

@@ -15,11 +15,11 @@ import torch
 from torch.nn import functional as F
 
 
-WORKTREES = Path("C:/Users/12723/.codex/worktrees")
+WORKTREES = Path.home() / ".codex/worktrees"
 ROOT = WORKTREES / "mra-v19-temporal/Motion_Reference_Analyzer"
 V20 = WORKTREES / "mra-v20-contour-reveal/Motion_Reference_Analyzer"
 V21 = WORKTREES / "mra-v21-recurrence/Motion_Reference_Analyzer"
-MODEL_DIR = Path("C:/Users/12723/.cache/mra-v21-dino/model")
+MODEL_DIR = Path.home() / ".cache/mra-v21-dino/model"
 CORE_PYTHON = Path("C:/Motion_Reference_Analyzer/core/.venv/Scripts/python.exe")
 FILMS = ("summer", "gravity", "layers", "rail", "bird")
 P3 = ("airbreak", "spring", "moon", "aqua", "slice", "airwait")

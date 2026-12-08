@@ -241,19 +241,6 @@ export interface Shot {
   text_regions: TextRegion[];
   typography_tracks: TextTrack[];
   analysis_error?: string;
-  rhythm?: CutRhythm;
-}
-
-export interface CutRhythm {
-  status: "not_analyzed" | "not_cut" | "ok" | "no_beats" | "unavailable";
-  cut_time: number | null;
-  nearest_beat: number | null;
-  delta_ms: number | null;
-  beat_sync: boolean | null;
-  nearest_onset: number | null;
-  onset_delta_ms: number | null;
-  tolerance_ms: number;
-  message?: string;
 }
 
 export interface AudioAnalysis {
@@ -261,21 +248,10 @@ export interface AudioAnalysis {
   message: string;
   tempo_bpm: number | null;
   beat_times: number[];
-  onset_times: number[];
   beat_regularity: number;
   waveform: Array<{ time: number; rms: number }>;
   duration: number;
   cache_hit: boolean;
-}
-
-export interface RhythmSummary {
-  cut_count: number;
-  measured_cut_count: number;
-  synced_cut_count: number;
-  sync_ratio: number | null;
-  median_abs_delta_ms: number | null;
-  tolerance_ms: number;
-  excluded_shot_count?: number;
 }
 
 export interface StageProgress {
@@ -312,7 +288,6 @@ export interface ProjectStatus {
   library_warning?: string;
   library_project_id?: number | null;
   audio?: AudioAnalysis;
-  rhythm_summary?: RhythmSummary;
 }
 
 export interface LibraryProject {
@@ -353,7 +328,6 @@ export interface LibraryShotDetail extends LibraryShot {
   analysis_version: string;
   pipeline_version: string;
   provider_versions: Record<string, unknown>;
-  rhythm?: CutRhythm;
   source: LibraryProject & { video_path: string; video_hash: string; name: string };
 }
 
@@ -483,7 +457,17 @@ export const api = {
   searchLibrary: (filters: FilterRequest) => post("/search", filters) as Promise<{ shots: LibraryShot[]; motion_types: string[] }>,
 };
 
-export interface UserSettings{schema_version:number;ollama_url:string;qwen_model_id:string;ocr_models:{language:string;detection_dir:string;recognition_dir:string;orientation_dir:string|null}[];beat_sync_tolerance_ms:number}
+export interface UserSettings {
+  schema_version: number;
+  ollama_url: string;
+  qwen_model_id: string;
+  ocr_models: {
+    language: string;
+    detection_dir: string;
+    recognition_dir: string;
+    orientation_dir: string | null;
+  }[];
+}
 export interface ModelCatalog{recommendations:{id:string;profile:string;use:string;official_url:string;artifact_size_bytes:number|null;validation_status:string}[];hardware:{ram_bytes?:number|null;gpu_name?:string|null;vram_bytes?:number|null}}
 export interface DiscoveredOCRModel{label:string;languages:string[];detection_dir:string;recognition_dir:string}
 export interface ModelStatus{connected:boolean;message:string;models:{id:string;size:number|null;vision:boolean;error:string}[];ocr:{available:boolean;engine_installed:boolean;configured:boolean;discovered_models:DiscoveredOCRModel[];errors:string[]}}

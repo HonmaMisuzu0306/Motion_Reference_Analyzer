@@ -3,6 +3,7 @@ import argparse
 import ast
 import hashlib
 import json
+import shutil
 import sys
 import subprocess
 from pathlib import Path
@@ -29,7 +30,7 @@ def visit(value):
             source=Path(value[1]).resolve()
             if not any(source.is_relative_to(path.resolve()) for path in allowed):
                 name=source.name.lower()
-                assert value[2]=='BINARY' and (name in {'vcomp140.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','ucrtbase.dll'} or (name.startswith('api-ms-win-') and name.endswith('.dll'))),f'Unapproved source: {source}'
+                assert value[2]=='BINARY' and (name in {'vcomp140.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','ucrtbase.dll'} or (name.startswith('api-ms-win-') and name.endswith('.dll'))),f'Unapproved source: {source}'
                 redistributables.append(str(source))
             assert not source.is_relative_to(root/'output') or source.is_relative_to(root/'output/v1_build/freeze'),source
             inputs.append({'destination':value[0],'source':str(source),'kind':value[2]})
@@ -40,7 +41,8 @@ assert inputs,'No build source provenance found'
 if redistributables:
     # Only Microsoft-signed compiler/runtime redistributables may come from PATH.
     command="$v1Dlls = ($input | Out-String | ConvertFrom-Json); foreach ($v1Dll in $v1Dlls) { $v1Signature = Get-AuthenticodeSignature -LiteralPath $v1Dll; if ($v1Signature.Status -ne 'Valid' -or $v1Signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw ('Untrusted runtime DLL: ' + $v1Dll) } }; Write-Output 'Microsoft redistributables verified'"
-    verification=subprocess.run(['pwsh','-NoProfile','-NonInteractive','-Command',command],input=json.dumps(sorted(set(redistributables))),text=True,capture_output=True)
+    shell = shutil.which('pwsh') or shutil.which('powershell') or 'powershell'
+    verification=subprocess.run([shell,'-NoProfile','-NonInteractive','-Command',command],input=json.dumps(sorted(set(redistributables))),text=True,capture_output=True)
     assert verification.returncode==0,verification.stderr
 report={'version':'1.10.2','files':sum(p.is_file() for p in files),'bytes':sum(p.stat().st_size for p in files if p.is_file()),
         'executable_sha256':hashlib.sha256((bundle/'mra-core.exe').read_bytes()).hexdigest(),'sources':inputs}

@@ -1,8 +1,5 @@
 /* Analysis workbench: shot browser · preview · inspector · timeline */
-.mra-workbench{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;padding:0 10px 10px;gap:0}
-.workspace-options{display:flex;align-items:center;gap:4px;height:40px;flex:none}
-.workspace-options .ghost.on{color:var(--text)}
-.workspace-options .ghost.on .icon{color:var(--accent)}
+.mra-workbench{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;padding:8px 10px 10px;gap:0}
 .browse-more{margin:6px auto;display:block}
 .browse-inspector{padding:10px}
 .browse-inspector img{display:block;width:100%;object-fit:contain;border-radius:var(--r-sm);background:var(--bg-0)}
@@ -27,6 +24,13 @@
 .splitter:focus-visible{outline:none}
 
 /* Shot browser */
+.shot-browser-header{
+  display:flex;align-items:center;height:38px;padding:0 8px;flex:none;border-bottom:1px solid var(--line);
+}
+.shot-browser-header .segmented{width:100%}
+.shot-browser-header .segmented button{flex:1;min-width:0;padding:0 4px}
+.shot-browser.collapsed .shot-browser-header{justify-content:center;padding:0}
+.shot-browser.collapsed .shot-browser-header button{width:26px}
 .search-field{position:relative;margin:10px 10px 0;flex:none}
 .search-field .icon{position:absolute;left:9px;top:50%;transform:translateY(-50%);color:var(--text-3);pointer-events:none}
 .search-field input{width:100%;padding-left:30px}
@@ -44,9 +48,6 @@
 .shot-meta strong{font-size:12px;font-weight:600}
 .shot-meta small{font-size:10.5px;color:var(--text-3)}
 .shot-row.active .shot-meta small{color:#b9c1ff}
-.shot-sync{width:6px;height:6px;border-radius:50%;background:var(--bg-4);flex:none}
-.shot-sync.sync{background:var(--green);box-shadow:0 0 6px rgba(74,211,160,.6)}
-.shot-sync.off{background:var(--orange)}
 .shot-index{position:absolute;top:5px;right:8px;font-size:9.5px;color:var(--text-3);opacity:0;transition:opacity .15s}
 .shot-row:hover .shot-index{opacity:1}
 
@@ -69,4 +70,8 @@
 .timeline-panel{height:var(--timeline-height);flex:none;overflow:auto}
 .timeline-panel .rhythm-panel{padding:6px 10px;margin:0;border:0;border-radius:0;background:transparent;box-shadow:none;flex-shrink:0}
 
-@media(max-width:1100px){.workbench-main{grid-template-columns:minmax(150px,200px) 6px minmax(220px,1fr) 6px minmax(220px,290px)}}
+@media(max-width:1100px){
+  .workbench-main{
+    grid-template-columns:min(var(--left-width), max(150px, 22vw)) 6px minmax(220px, 1fr) 6px min(var(--right-width), max(200px, 30vw));
+  }
+}

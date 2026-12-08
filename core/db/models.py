@@ -26,7 +26,6 @@ class LibraryProject:
     video_hash: str | None = None
     assets_dir: str | None = None
     audio: dict[str, Any] = field(default_factory=dict)
-    rhythm_summary: dict[str, Any] = field(default_factory=dict)
     video_has_audio: bool = False
     display_name: str = ""
     last_opened_at: str = ""
@@ -57,7 +56,6 @@ class LibraryShot:
     analysis_error: str
     has_text: bool
     motion_type: str
-    rhythm: dict[str, Any] = field(default_factory=dict)
     motion_confidence: float = 0.0
     scene_type: str = ""
     analysis_version: str = "mra-analysis-v1"

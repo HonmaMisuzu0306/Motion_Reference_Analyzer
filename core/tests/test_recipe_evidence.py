@@ -114,7 +114,7 @@ def test_nested_nonfinite_values_in_legacy_tuples_are_safe_json():
 def test_nullable_legacy_sections_and_invalid_effect_confidences_do_not_crash_recipe():
     shot = shot_with_motion()
     for key in ('observations', 'motion', 'measured_motion', 'typography', 'typography_tracks',
-                'ae_hypothesis', 'rhythm', 'motion_summary'):
+                'ae_hypothesis', 'motion_summary'):
         shot[key] = None
     shot['visual_effects'] = [None, {'type': 'glow', 'confidence': None},
                               {'type': 'noise', 'confidence': 'invalid'}]

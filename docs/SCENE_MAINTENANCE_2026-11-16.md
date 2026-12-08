@@ -1,6 +1,6 @@
 # 动效与转场切分维护验收
 
-2026-11-16。工作树为 `C:/Users/12723/.codex/worktrees/mra-release-1-10/Motion_Reference_Analyzer`，分支 `codex/mra-vision-performance`，本轮基线 `a24ebea`。改动仍在本地工作区；本轮没有安装或发布。
+2026-11-16。分支 `codex/mra-vision-performance`，本轮基线 `a24ebea`。改动仍在本地工作区；本轮没有安装或发布。
 
 ## 当前行为
 
@@ -33,4 +33,4 @@
 
 稳定端点明显运动、超过缓冲限制、每档停留3帧的阶梯叠化等仍可能无法确认转场；保留原硬切结果。高速分层旋转、遮挡和新露出区域的误切尚未解决。本轮收益不能外推为这些难例或其他影片的准确率提升。
 
-实片指纹、完整逐窗结果和被拒绝实验位于仓库外：`C:/Users/12723/Documents/Codex/2026-11-16/mra-scene-maintenance/`，其中 `product-v10-windows.json` 为本轮产品策略复验，`real-motion-probe-summary.json` 为诊断汇总。没有上传原片、用户库或模型权重。
+实片指纹、完整逐窗结果和被拒绝实验保存在本地仓库外目录，其中 `product-v10-windows.json` 为本轮产品策略复验，`real-motion-probe-summary.json` 为诊断汇总。没有上传原片、用户库或模型权重。

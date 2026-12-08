@@ -2,7 +2,7 @@ import { memo, useMemo } from 'react';
 import type { AudioAnalysis, BrowseScene, PanelReplacement, SceneTransition, SelectionMarker } from '../services/api';
 import { panelKey, panelPosition } from './PanelReview';
 
-export type TimelineScene = Pick<BrowseScene, 'shot_id' | 'start' | 'end' | 'transition_in' | 'panel_events'> & {beat_sync?: boolean | null};
+export type TimelineScene = Pick<BrowseScene, 'shot_id' | 'start' | 'end' | 'transition_in' | 'panel_events'>;
 interface TrackView { start: number; end: number; width: number }
 
 export function clockTime(time: number, milliseconds = true) {
@@ -45,7 +45,7 @@ export const RulerTicks = memo(function RulerTicks({start, end, width, fps}: Tra
 export const SceneStrip = memo(function SceneStrip({scenes, start, end, width}: TrackView & {scenes: readonly TimelineScene[]}) {
   if (end <= start) return null;
   const x = (time: number) => Math.round((time - start) / (end - start) * width);
-  const cuts: string[] = [], synced: string[] = [], offBeat: string[] = [];
+  const cuts: string[] = [];
   const labels = [];
   let lastCut = -1;
   for (const scene of scenes) {
@@ -56,8 +56,6 @@ export const SceneStrip = memo(function SceneStrip({scenes, start, end, width}: 
       cuts.push('M' + left + ' 1v21');
       lastCut = left;
     }
-    if (right <= left) continue;
-    if (scene.beat_sync != null) (scene.beat_sync ? synced : offBeat).push('M' + left + ' 20H' + right);
     if (right - left >= 49) {
       labels.push(<span className="timeline-shot-label" key={scene.shot_id + ':' + scene.start}
         style={{left:left / width * 100 + '%', width:(right - left) / width * 100 + '%'}}>{scene.shot_id}</span>);
@@ -65,8 +63,6 @@ export const SceneStrip = memo(function SceneStrip({scenes, start, end, width}: 
   }
   return <>
     <svg className="timeline-shots" aria-hidden="true" viewBox={'0 0 ' + width + ' 23'} preserveAspectRatio="none">
-      <path className="timeline-synced" d={synced.join(' ')}/>
-      <path className="timeline-offbeat" d={offBeat.join(' ')}/>
       <path className="timeline-cuts" d={cuts.join(' ')}/>
     </svg>
     {labels}
@@ -88,7 +84,7 @@ export const TransitionStrip = memo(function TransitionStrip({scenes, start, end
     const bucket = Math.floor(pixel / 16);
     if (occupied.has(bucket)) continue;
     occupied.add(bucket);
-    const label = '选取转场 [' + clockTime(event.start) + ', ' + clockTime(event.end) + ')';
+    const label = `选取转场 ${clockTime(event.start)} – ${clockTime(event.end)}`;
     buttons.push(<button type="button" key={scene.shot_id + ':' + event.cut} className="timeline-transition"
       disabled={disabled} aria-label={label} title={label} style={{left:left + '%', width:right - left + '%'}}
       onClick={() => onPick(event)}>转场</button>);
@@ -111,7 +107,7 @@ export function PanelStrip({events, activeKey, start, end, width, disabled, onPi
       if (row < 0) row = occupied.length;
       occupied[row] = left + hit;
       const key = panelKey(event);
-      const label = `选取换画 ${index + 1} · ${panelPosition(event)}画框 [${clockTime(event.start)}, ${clockTime(event.end)})`;
+      const label = `选取换画 ${index + 1} · ${panelPosition(event)}画框 ${clockTime(event.start)} – ${clockTime(event.end)}`;
       buttons.push(<button key={key} value={index} type="button" className="timeline-panel-event" disabled={disabled}
         aria-label={label} title={label} aria-pressed={key === activeKey}
         style={{left: left / width * 100 + '%', width: hit / width * 100 + '%', top: row * 19}}>
@@ -140,24 +136,20 @@ export const AudioStrip = memo(function AudioStrip({audio, start, end, width}: T
     const amplitude = Math.round(point.rms / maxRms * 8);
     if (right > left && amplitude > 0) wave.push('M' + left + ' ' + (9 - amplitude) + 'H' + right + 'v' + (amplitude * 2) + 'H' + left + 'Z');
   });
-  function events(times: number[], y: number) {
-    const path: string[] = [];
-    let last = -1;
-    for (const time of times) {
-      if (time < start) continue;
-      if (time > end) break;
-      const pixel = x(time);
-      if (pixel !== last) path.push('M' + pixel + ' ' + y + 'v5');
-      last = pixel;
-    }
-    return path.join(' ');
+  const beats: string[] = [];
+  let lastBeat = -1;
+  for (const time of audio.beat_times) {
+    if (time < start) continue;
+    if (time > end) break;
+    const pixel = x(time);
+    if (pixel !== lastBeat) beats.push('M' + pixel + ' 19v5');
+    lastBeat = pixel;
   }
-  return <svg className="timeline-audio" role="img" aria-label="音量包络、节拍与瞬态"
-    viewBox={'0 0 ' + width + ' 31'} preserveAspectRatio="none">
+  return <svg className="timeline-audio" role="img" aria-label="音量波形与节拍"
+    viewBox={'0 0 ' + width + ' 25'} preserveAspectRatio="none">
     <path className="timeline-audio-axis" d={'M0 9H' + width}/>
     <path className="timeline-wave" d={wave.join(' ')}/>
-    <path className="timeline-beats" d={events(audio.beat_times, 19)}/>
-    <path className="timeline-onsets" d={events(audio.onset_times, 25)}/>
+    <path className="timeline-beats" d={beats.join(' ')}/>
   </svg>;
 });
 

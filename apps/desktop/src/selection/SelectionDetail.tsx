@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import { AnalysisFields } from '../i18n/AnalysisFields';
-import { CutRhythmView } from '../components/RhythmPanel';
 import { MotionTrajectoryView } from '../components/MotionTrajectoryView';
 import { AnimationPlanView } from '../components/AnimationPlanView';
 import { frameReviewTime, recordStatus, type SelectionRecord } from './selection';
@@ -17,6 +16,7 @@ export function SelectionDetail({record,onPlay,onClose,onSeek,onRetry,busy=false
  }
  async function action(operation:()=>void|Promise<void>){setWorking(true);setNotice('');try{await operation()}catch(err){setNotice(String(err))}finally{setWorking(false)}}
  const result=record.result,frame=result.frame,shots=result.shots??[],shot=shots[shotIndex];
+ const audio = result.audio;
  const completed=record.status==='done'||record.status==='completed_with_warnings';
  const disabled=busy||working||record.source_available===false;
  return <div className="selection-detail"><button onClick={onClose}>返回镜头详情</button>
@@ -56,11 +56,16 @@ export function SelectionDetail({record,onPlay,onClose,onSeek,onRetry,busy=false
     {shot&&<>{shot.frames.map(name=><img key={name} className="selection-evidence" alt={`${shot.shot_id}代表帧`} src={api.selectionAssetUrl(record.id,`shots/${shot.shot_id}/${name}`)}/>)}
      {shot.analysis_error&&<p role="alert">{shot.analysis_error}</p>}
      <h3>画面观察</h3><AnalysisFields value={shot.observations}/><h3>运动测量</h3><MotionTrajectoryView measured={shot.measured_motion} shotStart={shot.time.start} shotEnd={shot.time.end}/><AnalysisFields value={shot.motion_summary}/><AnalysisFields value={shot.measured_motion} kind="measured"/>
-     <h3>文字与排版</h3><AnalysisFields value={shot.typography_tracks}/><h3>切镜节奏</h3><CutRhythmView rhythm={shot.rhythm}/>
+     <h3>文字与排版</h3><AnalysisFields value={shot.typography_tracks}/>
      <h3>AE 制作建议</h3><AnimationPlanView key={`${record.id}-${shot.shot_id}`} plan={shot.ae_recipe?.animation_plan} geometry={shot.measured_motion} onSeekSource={onSeek && !disabled ? time=>void action(()=>onSeek(time)) : undefined} onExportAe={padded => api.exportSelectionAe(record.id,shot.shot_id,padded)}/><AnalysisFields value={shot.ae_recipe}/>
     </>}
-    {result.audio&&<section><h3>选区音频</h3><p>{result.audio.message}</p><p>BPM：{result.audio.tempo_bpm??'不可用'} · 节拍 {result.audio.beat_times.length} / 瞬态 {result.audio.onset_times.length}</p>
-     <svg viewBox="0 0 400 60" aria-label="片段音频波形"><polyline fill="none" stroke="#94badd" points={result.audio.waveform.map(p=>`${(p.time-result.time.start!)/(result.time.end!-result.time.start!)*400},${55-p.rms*50}`).join(' ')}/></svg></section>}
+    {audio&&<section>
+     <h3>选区音频</h3>
+     {audio.message&&<p>{audio.message}</p>}
+     {(audio.status === 'ok' || audio.tempo_bpm != null || audio.beat_times.length > 0)&&
+      <p>BPM（估计） {audio.tempo_bpm?.toFixed(1) ?? '不可用'} · 节拍 {audio.beat_times.length}</p>}
+     <svg viewBox="0 0 400 60" aria-label="片段音频波形"><polyline fill="none" stroke="#94badd" points={audio.waveform.map(p=>`${(p.time-result.time.start!)/(result.time.end!-result.time.start!)*400},${55-p.rms*50}`).join(' ')}/></svg>
+    </section>}
    </>}
    {record.warnings.length>0&&<section><h3>能力限制与警告</h3><ul>{record.warnings.map((w,i)=><li key={i}>{w}</li>)}</ul></section>}
   </>}

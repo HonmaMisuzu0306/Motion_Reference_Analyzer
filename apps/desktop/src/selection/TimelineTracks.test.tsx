@@ -11,7 +11,7 @@ it('转场轨使用半开视窗，不显示只接触两端的事件', () => {
   ]}/>);
   const buttons = screen.getAllByRole('button');
   expect(buttons).toHaveLength(1);
-  expect(buttons[0].getAttribute('aria-label')).toBe('选取转场 [00:15.000, 00:25.000)');
+  expect(buttons[0].getAttribute('aria-label')).toBe('选取转场 00:15.000 – 00:25.000');
   expect(buttons[0].textContent).toBe('转场');
   fireEvent.click(buttons[0]);
   expect(pick).toHaveBeenCalledWith({kind:'dissolve',start:15,end:25,cut:20});

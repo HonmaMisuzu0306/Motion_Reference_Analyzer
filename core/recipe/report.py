@@ -2,6 +2,16 @@
 from math import isfinite
 
 
+def audio_overview_markdown(audio: dict) -> list[str]:
+    if not audio:
+        return []
+    status = audio.get('message') or {'ok': '已分析', 'pending': '待分析'}.get(audio.get('status'), '不可用')
+    bpm = audio.get('tempo_bpm')
+    return ['', '## 音频概览', '', f'- 音频状态：{status}',
+            f'- BPM（估计）：{bpm if bpm is not None else "不可用"}',
+            f"- 节拍数：{len(audio.get('beat_times') or [])}", '']
+
+
 def _cell(value):
     return str(value).replace('|', '\\|').replace('\r', ' ').replace('\n', ' ')
 

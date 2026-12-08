@@ -17,6 +17,7 @@ from db.schema import init_schema
 from db.search import SearchRepository
 from db.shots import ShotRepository
 from db.tags import TagRepository
+from schemas.audio import normalize_audio_payload
 
 logger = logging.getLogger(__name__)
 
@@ -222,8 +223,7 @@ class ProjectRepository:
             updated_at=row["updated_at"] or "",
             video_hash=row["video_hash"],
             assets_dir=row["assets_dir"],
-            audio=json.loads(row["audio_json"] or "{}"),
-            rhythm_summary=json.loads(row["rhythm_summary_json"] or "{}"),
+            audio=normalize_audio_payload(json.loads(row["audio_json"] or "{}")),
             video_has_audio=bool(row["video_has_audio"]),
             display_name=(row["display_name"] or row["name"])
             if "display_name" in row.keys()
@@ -267,14 +267,13 @@ class ProjectRepository:
             # Update the exact persisted identity even if the original file disappeared.
             # Never create a legacy hash/new row for an already-saved project.
             self._conn.execute(
-                "UPDATE projects SET video_path=?,analysis_status=?,analysis_message=?,assets_dir=?,audio_json=?,rhythm_summary_json=?,updated_at=datetime('now') WHERE id=?",
+                "UPDATE projects SET video_path=?,analysis_status=?,analysis_message=?,assets_dir=?,audio_json=?,updated_at=datetime('now') WHERE id=?",
                 (
                     store_path(source),
                     data.get("analysis_status", "idle"),
                     data.get("analysis_message", ""),
                     store_path(data.get("assets_dir") or known.assets_dir),
                     json.dumps(data.get("audio", {}), ensure_ascii=False),
-                    json.dumps(data.get("rhythm_summary", {}), ensure_ascii=False),
                     known_id,
                 ),
             )
@@ -313,8 +312,8 @@ class ProjectRepository:
             INSERT INTO projects (
                 name, video_path, video_filename, video_duration, video_width,
                 video_height, video_fps, video_codec, analysis_status, analysis_message,
-                video_hash, assets_dir, video_id, audio_json, rhythm_summary_json, video_has_audio
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                video_hash, assets_dir, video_id, audio_json, video_has_audio
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(name) DO UPDATE SET
                 video_path = excluded.video_path,
                 video_filename = excluded.video_filename,
@@ -329,7 +328,6 @@ class ProjectRepository:
                 assets_dir = excluded.assets_dir,
                 video_id = excluded.video_id,
                 audio_json = excluded.audio_json,
-                rhythm_summary_json = excluded.rhythm_summary_json,
                 video_has_audio = excluded.video_has_audio,
                 updated_at = datetime('now')
             """,
@@ -350,7 +348,6 @@ class ProjectRepository:
                 ),
                 vid,
                 json.dumps(data.get("audio", {}), ensure_ascii=False),
-                json.dumps(data.get("rhythm_summary", {}), ensure_ascii=False),
                 video.get("has_audio", False),
             ),
         )

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { expect, it, vi } from 'vitest';
 import { Workbench } from './Workbench';
 import { api, type VideoInfo } from '../services/api';
+import { DEFAULT_LAYOUT } from './layout';
 
 vi.mock('../services/api', async importOriginal => {
   const original = await importOriginal<typeof import('../services/api')>();
@@ -14,6 +15,7 @@ const cuts = [{shot_id:'shot_001',start:0,end:4,duration:4},{shot_id:'shot_002',
 function props() {
   return {
     video, source:'source-A', shots:[], selected:null, busy:false, onSelect:vi.fn(), onAnalyze:vi.fn(),
+    layout: DEFAULT_LAYOUT, setLayout: vi.fn(),
     detail:()=>null, ensureProject:async()=>1, onSelectionSubmit:vi.fn().mockResolvedValue(undefined),
     selections:{items:[],total:0,selected:null,error:'',busy:false,choose:vi.fn(),created:vi.fn(),more:vi.fn(),clear:vi.fn(),markers:[]},
   };
@@ -27,7 +29,7 @@ it('可以在后台分镜结束前提交选区，返回的分镜不会重置用�
   expect(api.sceneIndex).toHaveBeenCalledWith('source-A');
   fireEvent.change(screen.getByLabelText('入点（秒）'),{target:{value:'3.2'}});
   fireEvent.change(screen.getByLabelText('出点（秒）'),{target:{value:'4.7'}});
-  fireEvent.click(screen.getByRole('button',{name:'分析选区'}));
+  fireEvent.click(screen.getByRole('button',{name:'分析片段'}));
   await waitFor(()=>expect(work.onSelectionSubmit).toHaveBeenCalledWith({kind:'clip',start:3.2,end:4.7}));
   await act(async()=>finish({video_source_id:'source-A',scenes:cuts}));
   expect((screen.getByLabelText('入点（秒）') as HTMLInputElement).value).toBe('3.2');
@@ -71,7 +73,7 @@ it('旧记录的源视频失效时仍可打开详情，并保留当前选区',as
 it('底部同一条时间轴展示镜头、选区和音频，拖播放头时原片移动且选区保持',async()=>{
   vi.mocked(api.sceneIndex).mockResolvedValueOnce({video_source_id:'source-A',scenes:cuts});
   const work=props();
-  const view=render(<Workbench {...work} audio={{status:'ok',message:'',tempo_bpm:120,beat_times:[3,6],onset_times:[3],
+  const view=render(<Workbench {...work} audio={{status:'ok',message:'',tempo_bpm:120,beat_times:[3,6],
     beat_regularity:1,waveform:[{time:3,rms:.8}],duration:12,cache_hit:false}}/>);
   const track=screen.getByRole('region',{name:'工作台时间轴'});
   const ruler=within(track).getByRole('group',{name:'时间刻度'});
@@ -113,7 +115,8 @@ it('拖到 64 秒后立即分析当前帧，媒体准备前提示重试，就绪
     fireEvent(ruler,event);
   }
   expect(screen.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuenow')).toBe('64');
-  const analyze=screen.getByRole('button',{name:'分析当前帧'});
+  fireEvent.click(screen.getByRole('button',{name:'单帧'}));
+  const analyze=screen.getByRole('button',{name:'分析此帧'});
   await act(async()=>{fireEvent.click(analyze)});
   expect(locate).not.toHaveBeenCalled();
   expect(work.onSelectionSubmit).not.toHaveBeenCalled();

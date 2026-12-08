@@ -6,7 +6,7 @@ import av
 import numpy as np
 
 from schemas import TimeRange
-from schemas.audio import AudioAnalysis, AudioPoint
+from schemas.audio import INSUFFICIENT_BEATS_MESSAGE, AudioAnalysis, AudioPoint
 from selection.blend import BlendSamples
 from selection.frames import iter_range_frames
 from selection.models import ResolvedFrame
@@ -70,7 +70,7 @@ def sample_range_frames(path: Path, start: float, end: float, count: int) -> lis
 def analyze_range_audio(path: Path, start: float, end: float, *, sample_rate: int = 22050,
                         hop_length: int = 256) -> AudioAnalysis:
     result = AudioAnalysis(duration=end - start, sample_rate=sample_rate, hop_length=hop_length,
-                           method='librosa-range-v1-source-clock')
+                           method='librosa-beat-range-v2-source-clock')
     try:
         result.library_version = version('librosa')
         with av.open(str(path)) as container:
@@ -101,37 +101,34 @@ def analyze_range_audio(path: Path, start: float, end: float, *, sample_rate: in
                     break
             for converted in resampler.resample(None):
                 append(converted)
-        if len(y) < 2048:
-            result.status, result.message = 'insufficient', '选区音频过短'
-            return result
         step = max(1, int(np.ceil(len(y) / 800)))
         result.waveform = [AudioPoint(time=start + i / sample_rate,
                                      rms=float(np.sqrt(np.mean(y[i:i + step] ** 2))))
                            for i in range(0, len(y), step)]
+        if len(y) < 2048:
+            result.status, result.message = 'insufficient', INSUFFICIENT_BEATS_MESSAGE
+            return result
         if np.max(np.abs(y)) < 1e-5:
             result.status, result.message = 'silent', '选区为静音'
+            return result
+        if end - start < 8:
+            result.status, result.message = 'insufficient', INSUFFICIENT_BEATS_MESSAGE
             return result
         import librosa
 
         envelope = librosa.onset.onset_strength(y=y, sr=sample_rate, hop_length=hop_length)
-        onsets = librosa.onset.onset_detect(onset_envelope=envelope, sr=sample_rate,
-                                           hop_length=hop_length, units='time')
-        result.onset_times = sorted(set(round(start + float(t), 6) for t in onsets if 0 <= t < end - start))
-        if end - start < 8:
-            result.status, result.message = 'insufficient', '少于8秒：仅提供波形与瞬态，不估计BPM和节拍同步'
-            return result
         tempo, beats = librosa.beat.beat_track(onset_envelope=envelope, sr=sample_rate,
                                               hop_length=hop_length, units='time')
         result.beat_times = sorted(set(round(start + float(t), 6) for t in beats if 0 <= t < end - start))
         bpm = float(np.asarray(tempo).reshape(-1)[0])
         if len(result.beat_times) >= 3 and bpm > 0:
             result.tempo_bpm = round(bpm, 3)
-            result.status, result.message = 'ok', '选区节拍为算法估计，瞬态不等同于节拍'
+            result.status = 'ok'
             intervals = np.diff(result.beat_times)
             result.beat_regularity = float(np.clip(1 - np.std(intervals) / np.mean(intervals), 0, 1))
         else:
             result.beat_times = []
-            result.status, result.message = 'insufficient', '未检测到足够节拍，保留瞬态'
+            result.status, result.message = 'insufficient', INSUFFICIENT_BEATS_MESSAGE
     except Exception as exc:
         result.status, result.message = 'error', f'选区音频分析失败：{exc}'
     return result

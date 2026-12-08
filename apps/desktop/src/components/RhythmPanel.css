@@ -6,26 +6,12 @@
 .rhythm-stats{flex-wrap:wrap;gap:4px}
 .rhythm-stats>div{gap:5px;padding:2px 7px;background:var(--bg-0);border:1px solid var(--line);border-radius:var(--r-sm)}
 .rhythm-stats strong{font:600 12px/1.3 var(--font-mono);color:var(--text)}
-.rhythm-stats strong i{margin:0 2px;font-style:normal;color:var(--text-3)}
 .rhythm-stats span{font-size:10px;color:var(--text-2);white-space:nowrap}
-.rhythm-stats .accent{background:var(--accent-soft);border-color:var(--accent-line)}
-.rhythm-stats .accent strong{color:#c9d0ff}
 .rhythm-header>button{margin-left:auto;height:24px}
 .rhythm-note,.rhythm-error{font-size:11px;margin:2px 0 4px}
 .rhythm-note{color:var(--text-2)}
 .rhythm-error{color:var(--red)}
 
-.rhythm-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:10px;color:var(--text-2);margin:3px 0 0}
-.lg{display:inline-flex;align-items:center;gap:5px}
-.lg::before{content:"";width:10px;height:3px;border-radius:2px;background:currentColor}
-.lg.beat::before{background:var(--cyan)}
-.lg.onset::before{background:var(--violet)}
-.lg.sync::before{background:var(--green);height:8px;width:8px}
-.lg.off::before{background:var(--orange);height:8px;width:8px}
-.lg.unknown::before{background:var(--bg-4);height:8px;width:8px}
-
-.rhythm-badge{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;margin-left:8px;font-size:10.5px;font-weight:600}
-.rhythm-badge.sync{background:var(--green-soft);color:var(--green)}
-.rhythm-badge.off{background:var(--orange-soft);color:var(--orange)}
-.cut-rhythm p{margin:4px 0;font-size:12px}
-.cut-rhythm strong{color:var(--text-3);font-weight:500}
+.rhythm-legend{font-size:10px;color:var(--text-2);margin:3px 0 0}
+.rhythm-legend span{display:inline-flex;align-items:center;gap:5px}
+.rhythm-legend span::before{content:"";width:10px;height:3px;border-radius:2px;background:var(--cyan)}

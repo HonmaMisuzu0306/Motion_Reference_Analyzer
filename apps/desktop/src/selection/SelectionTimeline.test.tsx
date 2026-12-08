@@ -34,7 +34,7 @@ describe('主时间轴', () => {
       {shot_id:'S2',start:50,end:100,transition_in:{kind:'transition' as const,start:48,end:52,cut:50}},
     ];
     render(<Timeline scenes={scenes} onSeek={seek}/>);
-    const event = screen.getByRole('button', {name:'选取转场 [00:48.000, 00:52.000)'});
+    const event = screen.getByRole('button', {name:'选取转场 00:48.000 – 00:52.000'});
     fireEvent.click(event);
     expect([value('选区入点'), value('选区出点')]).toEqual([48, 52]);
     expect(seek).toHaveBeenLastCalledWith(48);
@@ -52,7 +52,7 @@ describe('主时间轴', () => {
     render(<Timeline disabled onSeek={seek} onRangeChange={change} scenes={[
       {shot_id:'S2',start:50,end:100,transition_in:{kind:'wipe' as const,start:48,end:52,cut:50}},
     ]}/>);
-    const event = screen.getByRole('button', {name:'选取转场 [00:48.000, 00:52.000)'});
+    const event = screen.getByRole('button', {name:'选取转场 00:48.000 – 00:52.000'});
     expect((event as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(event);
     expect(change).not.toHaveBeenCalled();
@@ -65,7 +65,7 @@ describe('主时间轴', () => {
       {shot_id:'S2',start:60,end:100,transition_in:{kind:'fade' as const,start:55,end:65,cut:60}},
     ]}/>);
     zoomIn();
-    const event = screen.getByRole('button', {name:'选取转场 [00:55.000, 01:05.000)'});
+    const event = screen.getByRole('button', {name:'选取转场 00:55.000 – 01:05.000'});
     expect(event.style.left).toBe('85%');
     expect(event.style.width).toBe('15%');
     fireEvent.click(event);
@@ -160,20 +160,19 @@ describe('主时间轴', () => {
 
   it('深度缩放可辨单帧，同时保持密集切点、波形和节拍的 DOM 有界', () => {
     const scenes = Array.from({length: 5000}, (_, i) => ({
-      shot_id: 'S' + i, start: i / 50, end: (i + 1) / 50, beat_sync: i % 2 === 0,
+      shot_id: 'S' + i, start: i / 50, end: (i + 1) / 50,
     }));
     const audio: AudioAnalysis = {status:'ok', message:'', duration:100, tempo_bpm:120, beat_regularity:1, cache_hit:false,
-      waveform:[{time:0,rms:.1},{time:50,rms:.2}], beat_times:[24.99,70], onset_times:[25.01,80]};
+      waveform:[{time:0,rms:.1},{time:50,rms:.2}], beat_times:[24.99,70]};
     render(<Timeline scenes={scenes} audio={audio}/>);
     const track = screen.getByRole('group', {name:'选区时间轴'});
     expect(track.querySelectorAll('*').length).toBeLessThan(150);
     for (let i = 0; i < 14; i++) zoomIn();
     expect(100 - Number(slider('时间轴视窗').getAttribute('aria-valuemax'))).toBeLessThan(1);
     expect(screen.getByRole('group', {name:'时间刻度'}).textContent).toMatch(/\d+f/);
-    const sound = screen.getByRole('img', {name:'音量包络、节拍与瞬态'});
+    const sound = screen.getByRole('img', {name:'音量波形与节拍'});
     expect(sound.querySelector('.timeline-wave')?.getAttribute('d')).toBeTruthy();
     expect(sound.querySelector('.timeline-beats')?.getAttribute('d')).toBeTruthy();
-    expect(sound.querySelector('.timeline-onsets')?.getAttribute('d')).toBeTruthy();
   });
 
   it('正常播放能翻页，手动查看别处时保持视窗，外部重复定位可回到同一目标', () => {

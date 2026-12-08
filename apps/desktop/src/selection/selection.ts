@@ -11,10 +11,11 @@ export interface SelectionResult {
 }
 export interface SelectionRecord {id:string;project_id:number;kind:'frame'|'clip';status:'preparing'|'running'|'done'|'completed_with_warnings'|'error'|'interrupted';request:SelectionRequest;result:SelectionResult;progress:{stage?:string;completed?:number;total?:number;message?:string};error:string;warnings:string[];created_at:string;source_available?:boolean}
 export function rangeError(start:number,end:number,duration:number):string {
- if(![start,end,duration].every(Number.isFinite))return '请输入有效时间';
- if(!(0<=start&&start<end&&end<=duration))return '请满足：0 ≤ 入点 < 出点 ≤ 视频时长';
- if(end-start>60)return '片段最长为60秒';
- return '';
+  if (![start, end, duration].every(Number.isFinite)) return '请输入有效时间';
+  if (start < 0 || end > duration) return '入点和出点必须在视频范围内';
+  if (start >= end) return '出点必须晚于入点';
+  if (end - start > 60) return '选区不能超过 60 秒';
+  return '';
 }
 export function frameReviewTime(sourceTime:number, frameEnd?:number):number {
  // Jump inside a known presentation interval. For older records choose the first

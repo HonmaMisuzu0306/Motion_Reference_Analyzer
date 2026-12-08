@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from app.runtime_paths import RuntimePaths
@@ -8,9 +10,13 @@ from schemas.settings import UserSettings
 def test_settings_roundtrip_in_chinese_path(tmp_path):
     paths = RuntimePaths(data_root=tmp_path / "中文项目", legacy_root=tmp_path / "legacy")
     store = SettingsStore(paths)
-    settings = UserSettings(qwen_model_id="qwen3-vl:4b", beat_sync_tolerance_ms=80)
+    settings = UserSettings(qwen_model_id="qwen3-vl:4b")
     assert store.save(settings) == settings
     assert store.load() == settings
+    old_settings = {**settings.model_dump(mode='json'), 'beat_sync_tolerance_ms': 'legacy'}
+    paths.settings.write_text(json.dumps(old_settings), encoding='utf-8')
+    assert store.load() == settings
+    assert 'beat_sync_tolerance_ms' not in store.load().model_dump()
     original = paths.settings.read_bytes()
     with pytest.raises(ValueError):
         UserSettings(ollama_url="https://evil.example")

@@ -16,7 +16,6 @@ class UserSettings(BaseModel):
     ollama_url: str = "http://127.0.0.1:11434"
     qwen_model_id: str = Field(default="qwen3-vl:4b", min_length=1, max_length=128)
     ocr_models: list[OCRModelPaths] = Field(default_factory=list)
-    beat_sync_tolerance_ms: float = Field(default=80, ge=0, le=500)
 
     @field_validator("ollama_url")
     @classmethod

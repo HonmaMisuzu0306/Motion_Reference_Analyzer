@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { api, type PanelReplacement, type Shot, type VideoInfo } from '../services/api';
 import type { SelectionRecord } from '../selection/selection';
 import { Workbench } from './Workbench';
+import { DEFAULT_LAYOUT } from './layout';
 
 vi.mock('../services/api', async importOriginal => {
   const original = await importOriginal<typeof import('../services/api')>();
@@ -23,6 +24,7 @@ const shot:Shot = {shot_id:'S1',time:{start:0,end:80,duration:80},frames:[],prov
 
 function props(){
   return {video, source:'panels',shots:[] as Shot[],selected:null,busy:false,onSelect:vi.fn(),onAnalyze:vi.fn(),detail:()=>null,
+    layout:DEFAULT_LAYOUT,setLayout:vi.fn(),
     ensureProject:async()=>1,onSelectionSubmit:vi.fn().mockResolvedValue(undefined),
     selections:{items:[],total:0,selected:null,error:'',busy:false,choose:vi.fn(),created:vi.fn(),more:vi.fn(),clear:vi.fn(),markers:[]}};
 }
@@ -46,7 +48,7 @@ it.each(['browse','analyzed'])('从 %s 给同镜同刻及紧邻的三个画框�
   await user.keyboard('{Enter}');
   expect((screen.getByLabelText('出点（秒）') as HTMLInputElement).value).toBe('8.04');
   expect(within(screen.getByRole('region',{name:'换画详情'})).getByText(/右侧/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button',{name:'分析选区'}));
+  fireEvent.click(screen.getByRole('button',{name:'分析片段'}));
   await waitFor(()=>expect(work.onSelectionSubmit).toHaveBeenCalledWith({kind:'clip',start:8,end:8.04}));
   fireEvent.click(buttons[2]);
   const head=Number(screen.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuenow'));

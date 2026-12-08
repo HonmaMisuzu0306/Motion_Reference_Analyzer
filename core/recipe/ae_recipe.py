@@ -216,7 +216,6 @@ def generate_ae_recipe(shot: dict[str, Any]) -> dict[str, Any]:
     result = {
         "version": RECIPE_VERSION,
         "layers": layers,
-        "timing": {**_mapping(shot.get('rhythm')), 'notes': 'Measured cut alignment against estimated beats; not a claim about author intent.'},
         "camera": camera,
         "transform": transform,
         "animation_plan": animation_plan,

@@ -1,73 +1,204 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Icon } from '../design/icons';
 import { api } from '../services/api';
+import type { CaptureTime } from '../workbench/PreviewPanel';
+import { ToolbarMenu } from '../workbench/ToolbarMenu';
+import { blendMeasurementHint, selectionModes, selectionToolbar, type SelectionMode } from '../workbench/toolbar';
+import type { RangeTimelineProps } from './SelectionTimeline';
+import { clockTime } from './TimelineTracks';
 import { rangeError, type FramePosition, type SelectionRequest } from './selection';
 import './selection.css';
-import type { CaptureTime } from '../workbench/PreviewPanel';
-import type { RangeTimelineProps } from './SelectionTimeline';
 
-export function SelectionControls({source,playhead,selected,busy,ensureProject,captureTime,onSubmit,onPlay,
- duration,range:{start,end},onRangeChange,scenes}:Pick<RangeTimelineProps,'duration'|'range'|'onRangeChange'|'scenes'> & {
- source:string;playhead:number;selected:{time:{start:number;end:number}}|null;busy:boolean;ensureProject:()=>Promise<number>;
- captureTime:()=>Promise<CaptureTime>;onSubmit:(request:SelectionRequest)=>Promise<void>;onPlay:(start:number,end:number)=>void;
-}){
- const [frameTime,setFrameTime]=useState(0),[position,setPosition]=useState<FramePosition|null>(null);
- const [working,setWorking]=useState(false),[error,setError]=useState('');const generation=useRef(0);
- useEffect(()=>{
-  setWorking(false);setFrameTime(0);setPosition(null);setError('');
-  return ()=>{generation.current++};
- },[source,duration]);
- const disabled=busy||working||!source;
- const invalid=rangeError(start,end,duration);
- const covered=useMemo(()=>scenes?.filter(s=>s.start<end && s.end>start).length??0,[scenes,start,end]);
- async function locate(time:number,direction:'current'|'previous'|'next'='current'){
-  const revision=++generation.current;setWorking(true);setError('');
-  try{
-   if(!Number.isFinite(time)||time<0||time>duration)throw new Error('帧时间超出视频范围');
-   const pid=await ensureProject();if(revision!==generation.current)return;
-   const data=await api.framePosition(pid,time,direction==='current'?undefined:position?.frame.pts,direction);
-   if(revision!==generation.current)return;
-   setPosition(data);setFrameTime(data.frame.actual_time);
-  }catch(err){if(revision===generation.current){setPosition(null);setError(String(err))}}
-  finally{if(revision===generation.current)setWorking(false)}
- }
- async function submit(request:SelectionRequest){
-  const revision=++generation.current;setWorking(true);setError('');
-  try{await onSubmit(request)}catch(err){if(revision===generation.current)setError(String(err))}
-  finally{if(revision===generation.current)setWorking(false)}
- }
- async function currentFrame(analyze=false){
-  const revision=++generation.current;setWorking(true);setError('');
-  try{const time=await captureTime();if(revision!==generation.current)return;
-   const pid=await ensureProject();if(revision!==generation.current)return;
-   const data=typeof time==='number'?await api.framePosition(pid,time):await api.framePosition(pid,time.presentedTime,undefined,'presented');
-   if(revision!==generation.current)return;setPosition(data);setFrameTime(data.frame.actual_time);
-   if(analyze)await onSubmit({kind:'frame',frame:data.frame,preview_token:data.preview_token});
-  }catch(err){if(revision===generation.current)setError(String(err))}finally{if(revision===generation.current)setWorking(false)}
- }
- return <section className="selection-controls" aria-label="单帧与片段选择">
-  <div className="selection-row"><strong>选区</strong>
-   <button className="primary" disabled={disabled||!!invalid} onClick={()=>void submit({kind:'clip',start,end})}>分析选区</button>
-   <button disabled={disabled||!!invalid} onClick={()=>onPlay(start,end)}>播放选区</button>
-   <button disabled={disabled} onClick={()=>onRangeChange({start:playhead,end})}>设为入点</button>
-   <label>入点（秒）<input aria-label="入点（秒）" type="number" min={0} max={duration} step="0.001" value={Number.isNaN(start)?'':start} disabled={disabled} onChange={e=>onRangeChange({start:e.currentTarget.valueAsNumber,end})}/></label>
-   <button disabled={disabled} onClick={()=>onRangeChange({start,end:playhead})}>设为出点</button>
-   <label>出点（秒）<input aria-label="出点（秒）" type="number" min={0} max={duration} step="0.001" value={Number.isNaN(end)?'':end} disabled={disabled} onChange={e=>onRangeChange({start,end:e.currentTarget.valueAsNumber})}/></label>
-   <button disabled={disabled||!selected} onClick={()=>{if(selected)onRangeChange({start:selected.time.start,end:selected.time.end})}}>使用当前镜头</button>
-   <button title="选取 6 秒以内的一次叠化，两端各留至少 0.15 秒静止画面。此项只使用本地视频像素。" disabled={disabled||!!invalid||end-start>6} onClick={()=>void submit({kind:'clip',start,end,measurement:'opacity_blend'})}>测量叠化</button>
-  </div>
-  <p className="muted">{Number.isFinite(start)&&Number.isFinite(end)&&end>start&&
-   <span>选区 [{start.toFixed(3)}, {end.toFixed(3)}) 秒 · {(end-start).toFixed(3)} 秒{scenes?.length?` · ${covered} 个镜头`:''} · </span>}
-   {invalid?<span className="selection-error" role="status">{invalid}</span>:'最长60秒'} · 结果独立保存{!source?' · 源视频未导入或缺失':''}</p>
-  <div className="selection-row"><strong>单帧</strong>
-   <button disabled={disabled} onClick={()=>void currentFrame(true)}>分析当前帧</button>
-   <button disabled={disabled} onClick={()=>void currentFrame()}>取当前帧</button>
-   <label>时间（秒）<input aria-label="单帧时间（秒）" type="number" min={0} max={duration} step="0.001" value={Number.isNaN(frameTime)?'':frameTime} disabled={disabled} onChange={e=>{setFrameTime(e.target.value===''?NaN:Number(e.target.value));setPosition(null)}}/></label>
-   <button disabled={disabled} onClick={()=>void locate(frameTime)}>定位帧</button>
-   <button disabled={disabled||!position} onClick={()=>void locate(frameTime,'previous')}>上一帧</button>
-   <button disabled={disabled||!position} onClick={()=>void locate(frameTime,'next')}>下一帧</button>
-   <button disabled={disabled||!position} onClick={()=>position&&void submit({kind:'frame',frame:position.frame,preview_token:position.preview_token})}>分析单帧</button>
-  </div>
-  {position&&<div className="selection-frame"><img alt="待分析准确单帧" src={api.previewUrl(position.preview_url)}/><span>实际帧 {position.frame.actual_time.toFixed(6)} 秒 · PTS {position.frame.pts}<br/>仅分析静态构图、文字、色彩和效果</span></div>}
-  {error&&<p role="alert">{error}</p>}
- </section>;
+type FrameAction = typeof selectionToolbar.frame.primary[number]['id'] | 'locate';
+
+const [setIn, setOut, playClip, analyzeClip] = selectionToolbar.clip.primary;
+const [captureFrame, previousFrame, nextFrame, analyzeFrame] = selectionToolbar.frame.primary;
+
+export function SelectionControls({ source, playhead, selected, busy, ensureProject, captureTime, onSubmit, onPlay,
+  duration, range: { start, end }, onRangeChange, scenes }: Pick<RangeTimelineProps, 'duration' | 'range' | 'onRangeChange' | 'scenes'> & {
+  source: string;
+  playhead: number;
+  selected: { time: { start: number; end: number } } | null;
+  busy: boolean;
+  ensureProject: () => Promise<number>;
+  captureTime: () => Promise<CaptureTime>;
+  onSubmit: (request: SelectionRequest) => Promise<void>;
+  onPlay: (start: number, end: number) => void;
+}) {
+  const [mode, setMode] = useState<SelectionMode>('clip');
+  const [draftTime, setDraftTime] = useState<string | null>(null);
+  const [position, setPosition] = useState<FramePosition | null>(null);
+  const [showFramePreview, setShowFramePreview] = useState(true);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState('');
+  const generation = useRef(0);
+  const timeInput = useRef<HTMLInputElement>(null);
+  const blendHintId = useId();
+
+  useLayoutEffect(() => {
+    setWorking(false);
+    setDraftTime(null);
+    setPosition(null);
+    setShowFramePreview(true);
+    setError('');
+    return () => { generation.current++; };
+  }, [source, duration]);
+
+  const disabled = busy || working || !source;
+  const invalid = rangeError(start, end, duration);
+  const clipLength = end - start;
+  const covered = useMemo(() => scenes?.filter(scene => scene.start < end && scene.end > start).length ?? 0,
+    [scenes, start, end]);
+
+  async function run(operation: (isCurrent: () => boolean) => Promise<void>) {
+    if (disabled) return;
+    const revision = ++generation.current;
+    const isCurrent = () => revision === generation.current;
+    setWorking(true);
+    setError('');
+    try {
+      await operation(isCurrent);
+    } catch (err) {
+      if (isCurrent()) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (isCurrent()) setWorking(false);
+    }
+  }
+
+  function operateFrame(action: FrameAction) {
+    void run(async isCurrent => {
+      let result = action === 'capture' ? null : position;
+      let project: number | undefined;
+      if (!result) {
+        let time: CaptureTime;
+        if (draftTime !== null && action !== 'capture' && action !== 'analyze') {
+          time = Number(draftTime);
+          if (!draftTime || !Number.isFinite(time) || time > duration) {
+            throw new Error('请输入视频范围内的帧时间');
+          }
+        } else {
+          time = await captureTime();
+          if (!isCurrent()) return;
+        }
+        project = await ensureProject();
+        if (!isCurrent()) return;
+        result = typeof time === 'number'
+          ? await api.framePosition(project, time)
+          : await api.framePosition(project, time.presentedTime, undefined, 'presented');
+        if (!isCurrent()) return;
+      }
+      if (action === 'previous' || action === 'next') {
+        project ??= await ensureProject();
+        if (!isCurrent()) return;
+        const frame = result.frame;
+        result = await api.framePosition(project, frame.actual_time, frame.pts, action);
+        if (!isCurrent()) return;
+      }
+      setPosition(result);
+      setDraftTime(null);
+      if (action !== 'analyze' || !position) setShowFramePreview(true);
+      if (action === 'analyze') {
+        await onSubmit({ kind: 'frame', frame: result.frame, preview_token: result.preview_token });
+      }
+    });
+  }
+
+  function commitFrameTime() {
+    if (draftTime !== null) operateFrame('locate');
+  }
+
+  function submitClip(measurement?: 'opacity_blend') {
+    void run(() => onSubmit({ kind: 'clip', start, end, ...(measurement ? { measurement } : {}) }));
+  }
+
+  return <section className="selection-controls" aria-label="单帧与片段选择">
+    <div className="selection-toolbar" onMouseDown={event => {
+      // An explicit button action takes priority over the time field's implicit blur.
+      if (draftTime !== null && document.activeElement === timeInput.current &&
+          event.target instanceof Element && event.target.closest('button')) event.preventDefault();
+    }}>
+    <div className="segmented selection-mode" role="group" aria-label="分析范围">
+      {selectionModes.map(option => <button key={option} type="button" aria-pressed={mode === option}
+        className={mode === option ? 'active' : ''} disabled={working} onClick={() => {
+          setMode(option);
+          setError('');
+        }}>{selectionToolbar[option].label}</button>)}
+    </div>
+    {mode === 'clip' ? <>
+      <div className="selection-range">
+        <button type="button" disabled={disabled} title={setIn.hint} aria-label={setIn.hint}
+          onClick={() => onRangeChange({ start: playhead, end })}>{setIn.label}</button>
+        <input aria-label="入点（秒）" type="number" min={0} max={duration} step="0.001"
+          value={Number.isNaN(start) ? '' : start} disabled={disabled}
+          onChange={event => onRangeChange({ start: event.currentTarget.valueAsNumber, end })} />
+        <span className="selection-arrow" aria-hidden="true">→</span>
+        <input aria-label="出点（秒）" type="number" min={0} max={duration} step="0.001"
+          value={Number.isNaN(end) ? '' : end} disabled={disabled}
+          onChange={event => onRangeChange({ start, end: event.currentTarget.valueAsNumber })} />
+        <button type="button" disabled={disabled} title={setOut.hint} aria-label={setOut.hint}
+          onClick={() => onRangeChange({ start, end: playhead })}>{setOut.label}</button>
+      </div>
+      {!invalid && <span className="selection-summary">
+        共 {clipLength.toFixed(2)} 秒{covered > 1 ? ` · 跨 ${covered} 个镜头` : ''}
+      </span>}
+      {source && invalid && <span className="selection-error" role="status">{invalid}</span>}
+      <div className="selection-actions">
+        <button type="button" disabled={disabled || Boolean(invalid)} onClick={() => onPlay(start, end)}>
+          <Icon name="play" size={13} />{playClip.label}
+        </button>
+        <div className="selection-split">
+          <button type="button" className="primary" disabled={disabled || Boolean(invalid)}
+            onClick={() => submitClip()}>{analyzeClip.label}</button>
+          <ToolbarMenu label="片段更多操作" className="selection-overflow" summary={<></>}>
+            {selectionToolbar.clip.overflow.map(action => action.id === 'align'
+              ? <button key={action.id} type="button" disabled={disabled || !selected}
+                  onClick={() => {
+                    if (selected) onRangeChange({ start: selected.time.start, end: selected.time.end });
+                  }}>{action.label}</button>
+              : <button key={action.id} type="button" disabled={disabled || Boolean(invalid) || clipLength > 6}
+                  aria-describedby={blendHintId} onClick={() => submitClip('opacity_blend')}>{action.label}</button>)}
+            <p className="selection-menu-note" id={blendHintId}>{blendMeasurementHint}</p>
+          </ToolbarMenu>
+        </div>
+      </div>
+    </> : <>
+      <div className="selection-frame-tools">
+        <button type="button" disabled={disabled} onClick={() => operateFrame(captureFrame.id)}>{captureFrame.label}</button>
+        <div className="selection-frame-navigation">
+          <button type="button" disabled={disabled} onClick={() => operateFrame(previousFrame.id)}>{previousFrame.label}</button>
+          <input ref={timeInput} aria-label="单帧时间（秒）" title="秒，最多三位小数" type="text" inputMode="decimal"
+            value={draftTime ?? (position?.frame.actual_time ?? playhead).toFixed(3)}
+            disabled={busy || !source} readOnly={working}
+            onChange={event => {
+              const time = event.currentTarget.value;
+              if (!/^\d*(?:\.\d{0,3})?$/.test(time)) return;
+              setDraftTime(time);
+              setPosition(null);
+              setError('');
+            }}
+            onBlur={commitFrameTime}
+            onKeyDown={event => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                commitFrameTime();
+              }
+            }} />
+          <button type="button" disabled={disabled} onClick={() => operateFrame(nextFrame.id)}>{nextFrame.label}</button>
+        </div>
+      </div>
+      <div className="selection-actions">
+        <button type="button" className="primary" disabled={disabled}
+          onClick={() => operateFrame(analyzeFrame.id)}>{analyzeFrame.label}</button>
+      </div>
+    </>}
+    {!source && <span className="selection-summary">源视频缺失</span>}
+    </div>
+    {mode === 'frame' && position && showFramePreview && <div className="selection-frame">
+      <img alt="锁定帧预览" src={api.previewUrl(position.preview_url)} />
+      <span>已锁定帧 · <time>{clockTime(position.frame.actual_time)}</time> · 仅分析静态构图、文字与视觉效果</span>
+      <button type="button" className="ghost" aria-label="关闭单帧预览" title="关闭单帧预览"
+        onClick={() => setShowFramePreview(false)}><Icon name="x" size={14} /></button>
+    </div>}
+    {error && <p className="selection-error" role="alert">{error}</p>}
+  </section>;
 }

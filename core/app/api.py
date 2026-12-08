@@ -20,7 +20,6 @@ from app.progress import AnalysisProgressTracker
 from app.runtime_paths import get_runtime_paths
 from audio.analyzer import analyze_audio
 from audio.cache import AudioCache
-from audio.rhythm import VIDEO_CLOCK_VERSION, apply_rhythm
 from cv import MotionCache, analyze_shot_motion, fuse_motion
 from cv.cache import CV_ALGORITHM_VERSION
 from db import ReferenceLibrary
@@ -36,7 +35,7 @@ from recipe.ae_recipe import generate_ae_recipe, has_global_totals, shot_for_dis
 from recipe.ae_script import export_ae_script
 from recipe.difficulty import estimate_difficulty
 from recipe.keyframes import RECIPE_VERSION
-from recipe.report import animation_plan_markdown
+from recipe.report import animation_plan_markdown, audio_overview_markdown
 from schemas import (
     FilterRequest,
     LibraryProjectSummary,
@@ -57,6 +56,7 @@ from video.metadata import read_video_metadata
 from video.playback import PlaybackSourceChanged, open_playback
 from video.scene_detect import detect_scene_index as detect_scenes
 from video.scene_features import SCENE_DETECT_VERSION
+from video.timing import VIDEO_CLOCK_VERSION
 from vision.analyzer import ShotAnalyzer, update_shot_with_analysis
 from vision.cache import VisionCache
 from vision.factory import create_vision_provider
@@ -218,9 +218,6 @@ def _analyze_project_audio(video_path: Path, force: bool = False, *, project: Pr
     except Exception as exc:
         result = AudioAnalysis(status='error', message=f'音频分析失败: {exc}')
     project.audio = result
-    project.rhythm_summary = apply_rhythm(project.shots, result, config.beat_sync_tolerance_ms)
-    for shot in project.shots:
-        shot.provider_versions['audio'] = {'method': result.method, 'librosa': result.library_version}
     return result
 
 
@@ -231,36 +228,35 @@ class AudioAnalyzeRequest(BaseModel):
 @router.post('/video/analyze-audio')
 @_exclusive_project_operation
 def analyze_project_audio(req: AudioAnalyzeRequest | None = None):
-    """Retry only audio, reusing the current cuts and preserving all other analyses."""
+    """Retry audio for the currently imported source."""
     global _project_state
     source = _resolve_video_path()
     digest = video_hash(source)
     if _project_state.source_hash and digest != _project_state.source_hash:
-        raise HTTPException(409, '源视频内容已改变，不能将新音频与旧镜头匹配，请重新导入')
+        raise HTTPException(409, '源视频内容已改变，请重新导入后分析音频')
     candidate = _project_state.model_copy(deep=True)
     result = _analyze_project_audio(source, force=bool(req and req.force), project=candidate)
     if video_hash(source) != digest:
         raise HTTPException(409, '音频分析期间源视频内容改变，保留原分析结果，请重新导入')
     candidate.source_hash = digest
     _project_state = candidate
-    for shot in _project_state.shots:
-        if shot.ae_recipe:
-            shot.ae_recipe['timing'] = {**shot.rhythm.model_dump(), 'notes': 'Measured cut alignment against estimated beats; not a claim about author intent.'}
     if _project_state.analysis_status in {'done', 'completed_with_warnings'}:
         _project_state.analysis_status = ('completed_with_warnings' if result.status == 'error' or
-                                         _project_state.rhythm_summary.excluded_shot_count or
                                          any(s.analysis_error for s in _project_state.shots) else 'done')
         _project_state.analysis_message = '音频分析完成' if result.status != 'error' else result.message
         _project_state.progress.status = _project_state.analysis_status
         _project_state.progress.message = _project_state.analysis_message
         tracker = AnalysisProgressTracker(_project_state)
-        tracker.complete_optional_stage('audio_analysis', result.status, result.message)
+        tracker.complete_optional_stage(
+            'audio_analysis',
+            result.status,
+            result.message or _project_state.analysis_message,
+        )
     if get_config().auto_save_to_library and _project_state.shots:
         if not _persist_to_library() and _project_state.analysis_status == 'done':
             _project_state.analysis_status = _project_state.progress.status = 'completed_with_warnings'
     _persist_project_state()
     return {'status': 'ok', 'audio': result.model_dump(),
-            'rhythm_summary': _project_state.rhythm_summary.model_dump(),
             'library_warning': _project_state.library_warning}
 
 
@@ -370,7 +366,7 @@ def analyze_video(req: AnalyzeRequest | None = None):
 
         total_shots = len(candidate.shots)
 
-        tracker.start_stage('audio_analysis', '正在检测音频节拍与瞬态')
+        tracker.start_stage('audio_analysis', '正在分析波形与节拍')
         audio_result = _analyze_project_audio(video_path, project=candidate)
         has_warnings = audio_result.status == 'error'
         tracker.complete_optional_stage('audio_analysis', audio_result.status, audio_result.message)
@@ -716,7 +712,6 @@ def project_status():
         "library_warning": project.library_warning,
         "library_project_id": project.library_project_id,
         "audio": project.audio.model_dump(),
-        "rhythm_summary": project.rhythm_summary.model_dump(),
     }
 
 
@@ -851,28 +846,11 @@ def export_markdown():
         lines.append(f"**编码**: {v.codec}")
         lines.append("")
 
-    lines.append(f"## 镜头（{len(_project_state.shots)}）")
-    audio = _project_state.audio
-    rhythm = _project_state.rhythm_summary
-    lines.extend(['', '## 音频节奏（Rhythm）', f'- 音频状态: {audio.status} — {audio.message}',
-                  f'- BPM（估计）: {audio.tempo_bpm if audio.tempo_bpm is not None else "不可用"}',
-                  f'- 节拍 / 瞬态: {len(audio.beat_times)} / {len(audio.onset_times)}',
-                  f'- 同步切镜: {rhythm.synced_cut_count}/{rhythm.measured_cut_count}（总切镜 {rhythm.cut_count}）',
-                  f'- 同步容差: ±{rhythm.tolerance_ms:g}ms；正偏差=切镜晚于节拍，负偏差=早于节拍',
-                  '- 节拍为算法估计，瞬态为声音事件；不代表作者的制作意图。', ''])
-    if rhythm.excluded_shot_count:
-        lines.append(f'- {rhythm.excluded_shot_count} 条旧镜头的时间原点未经确认，未参与节奏统计；请重新分析视频。')
-    lines.append("")
+    lines.extend(audio_overview_markdown(_project_state.audio.model_dump()))
+    lines.extend([f"## 镜头（{len(_project_state.shots)}）", ''])
     for shot in _project_state.shots:
         lines.append(f"### {shot.shot_id}")
         lines.append(f"- 时间: {shot.time.start}s - {shot.time.end}s (持续 {shot.time.duration}s)")
-        timing = shot.rhythm
-        if timing.delta_ms is not None:
-            lines.append(f'- 切镜偏差: {timing.delta_ms:+.3f}ms；最近节拍 {timing.nearest_beat}s；同步: {timing.beat_sync}')
-        else:
-            lines.append(f'- 节奏: {timing.status}（无可用切镜节拍偏差）')
-        if timing.message:
-            lines.append(f'- 节奏说明: {timing.message}')
         lines.append(f"- 运动 (AI): {shot.motion.get('type', 'unknown')}")
         mm = shot.measured_motion
         if mm.sampling_target_fps is not None:
@@ -1010,7 +988,6 @@ def _open_saved_project(lib: ReferenceLibrary, project_id: int, imported: Projec
         analysis_message=project.analysis_message,
         library_project_id=project.id,
         audio=project.audio,
-        rhythm_summary=project.rhythm_summary,
     )
     if project.video_filename:
         candidate.video = VideoInfo(
@@ -1036,7 +1013,6 @@ def _open_saved_project(lib: ReferenceLibrary, project_id: int, imported: Projec
             motion=s.motion,
             measured_motion=s.measured_motion,
             motion_summary=s.motion_summary,
-            rhythm=s.rhythm,
             typography=s.typography,
             text_regions=s.text_regions,
             typography_tracks=s.typography_tracks,

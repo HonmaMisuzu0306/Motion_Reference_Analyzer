@@ -8,6 +8,14 @@ from uuid import uuid4
 
 from db.paths import store_path
 from db.schema import init_schema
+from schemas.audio import INSUFFICIENT_BEATS_MESSAGE, normalize_audio_payload, without_cut_timing
+
+_HISTORICAL_WARNINGS = {
+    '选区音频过短': INSUFFICIENT_BEATS_MESSAGE,
+    '少于8秒：仅提供波形与瞬态，不估计BPM和节拍同步': INSUFFICIENT_BEATS_MESSAGE,
+    '未检测到足够节拍，保留瞬态': INSUFFICIENT_BEATS_MESSAGE,
+    '单帧仅分析静态信息；运动、转场、动画和节奏不适用': '单帧仅分析静态信息，运动、转场和动画不适用',
+}
 
 
 def _now():
@@ -22,6 +30,19 @@ def _record(row):
     result = dict(row)
     for key in ('request', 'actual_time', 'result', 'progress', 'versions', 'warnings'):
         result[key] = json.loads(result.pop(key + '_json'))
+    analysis = result['result']
+    analysis.pop('rhythm_summary', None)
+    if 'audio' in analysis:
+        analysis['audio'] = normalize_audio_payload(analysis['audio'])
+    for shot in analysis.get('shots', []):
+        shot.pop('rhythm', None)
+        if 'ae_recipe' in shot:
+            shot['ae_recipe'] = without_cut_timing(shot['ae_recipe'])
+    result['warnings'] = [_HISTORICAL_WARNINGS.get(warning, warning) for warning in result['warnings']]
+    if 'warnings' in analysis:
+        analysis['warnings'] = [_HISTORICAL_WARNINGS.get(warning, warning) for warning in analysis['warnings']]
+    if result['progress'].get('message') == '分析选区音频与切镜节奏':
+        result['progress']['message'] = '分析选区波形与节拍'
     return result
 
 

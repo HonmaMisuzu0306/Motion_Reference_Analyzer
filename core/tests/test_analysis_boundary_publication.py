@@ -154,7 +154,6 @@ def test_analysis_publishes_one_verified_snapshot_and_preserves_previous_assets(
         original_shots = client.get('/api/v1/shots').json()['shots']
         original_assets = original.assets_dir
         original_audio = original.audio.model_dump()
-        original_rhythm = original.rhythm_summary.model_dump()
         original_hash = original.source_hash
         image = Path(original_assets) / 'shots/verified_shot/frame_01.jpg'
         original_image = image.read_bytes()
@@ -177,7 +176,6 @@ def test_analysis_publishes_one_verified_snapshot_and_preserves_previous_assets(
                 assert api._project_state is original
                 assert api._project_state.assets_dir == original_assets
                 assert api._project_state.audio.model_dump() == original_audio
-                assert api._project_state.rhythm_summary.model_dump() == original_rhythm
                 assert client.get('/api/v1/shots').json()['shots'] == original_shots
                 assert client.get('/api/v1/shots/verified_shot').status_code == 200
                 assert client.get('/api/v1/shots/new_shot').status_code == 404
@@ -202,7 +200,6 @@ def test_analysis_publishes_one_verified_snapshot_and_preserves_previous_assets(
             assert api._project_state is original
             assert api._project_state.assets_dir == original_assets
             assert api._project_state.audio.model_dump() == original_audio
-            assert api._project_state.rhythm_summary.model_dump() == original_rhythm
             assert client.get('/api/v1/shots').json()['shots'] == original_shots
         else:
             assert result.status_code == 200, result.text

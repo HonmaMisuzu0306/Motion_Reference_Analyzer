@@ -69,7 +69,6 @@ class AppConfig(BaseSettings):
     audio_sample_rate: int = Field(default=22050, ge=8000, le=48000)
     audio_hop_length: int = Field(default=256, ge=64, le=2048)
     audio_max_duration: float = Field(default=1800, gt=0, le=7200)
-    beat_sync_tolerance_ms: float = Field(default=80, ge=0, le=500)
     ocr_provider: str = Field(
         default="paddleocr",
         description="OCR 引擎：paddleocr 或 mock",
@@ -135,7 +134,6 @@ def get_config() -> AppConfig:
             _config.ocr_languages = [
                 m.language for m in settings.ocr_models
             ] or _config.ocr_languages
-            _config.beat_sync_tolerance_ms = settings.beat_sync_tolerance_ms
         if os.environ.get("MRA_INSTANCE_ID"):
             _config.vision_provider = "qwen3-vl"
             _config.ocr_provider = "paddleocr"

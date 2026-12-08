@@ -8,6 +8,7 @@ from typing import Any
 from db.connection import get_sqlite_connection
 from db.models import LibraryShot
 from db.paths import resolve_path, store_path
+from schemas.audio import without_cut_timing
 
 
 def _json_loads(value: str | None, default: Any) -> Any:
@@ -33,13 +34,11 @@ def _row_to_shot(row: Any, tags: list[str] | None = None) -> LibraryShot:
         motion=_json_loads(row["motion"], {}),
         measured_motion=_json_loads(row["measured_motion"], {}),
         motion_summary=_json_loads(row["motion_summary"], {}),
-        # The schema0/2 -> 3 migration uses this reader before M6 columns exist.
-        rhythm=_json_loads(row["rhythm_json"], {}) if 'rhythm_json' in row.keys() else {},
         typography=_json_loads(row["typography"], {}),
         text_regions=_json_loads(row["text_regions"], []),
         typography_tracks=_json_loads(row["typography_tracks"], []),
         ae_hypothesis=_json_loads(row["ae_hypothesis"], {}),
-        ae_recipe=_json_loads(row["ae_recipe"], {}),
+        ae_recipe=without_cut_timing(_json_loads(row["ae_recipe"], {})),
         visual_effects=_json_loads(row["visual_effects"], []),
         analysis_error=row["analysis_error"] or "",
         has_text=bool(row["has_text"]),
@@ -68,7 +67,6 @@ def _shot_to_row(shot: LibraryShot) -> dict[str, Any]:
         "motion": json.dumps(shot.motion, ensure_ascii=False),
         "measured_motion": json.dumps(shot.measured_motion, ensure_ascii=False),
         "motion_summary": json.dumps(shot.motion_summary, ensure_ascii=False),
-        "rhythm_json": json.dumps(shot.rhythm, ensure_ascii=False),
         "typography": json.dumps(shot.typography, ensure_ascii=False),
         "text_regions": json.dumps(shot.text_regions, ensure_ascii=False),
         "typography_tracks": json.dumps(shot.typography_tracks, ensure_ascii=False),
@@ -102,12 +100,11 @@ def _shot_from_pydantic(shot: Any, project_id: int) -> LibraryShot:
         motion=data.get("motion", {}),
         measured_motion=data.get("measured_motion", {}),
         motion_summary=data.get("motion_summary", {}),
-        rhythm=data.get('rhythm', {}),
         typography=data.get("typography", {}),
         text_regions=[r.model_dump() if hasattr(r, "model_dump") else r for r in data.get("text_regions", [])],
         typography_tracks=[t.model_dump() if hasattr(t, "model_dump") else t for t in data.get("typography_tracks", [])],
         ae_hypothesis=data.get("ae_hypothesis", {}),
-        ae_recipe=data.get("ae_recipe", {}),
+        ae_recipe=without_cut_timing(data.get("ae_recipe", {})),
         visual_effects=data.get("visual_effects", []),
         analysis_error=data.get("analysis_error", ""),
         has_text=bool(data.get("typography_tracks") or data.get("text_regions") or data.get("typography", {}).get("has_text")),
@@ -143,14 +140,14 @@ class ShotRepository:
                 motion_summary, typography, text_regions, typography_tracks,
                 ae_hypothesis, ae_recipe, visual_effects, analysis_error,
                 has_text, motion_type, motion_confidence, scene_type,
-                analysis_version, pipeline_version, provider_versions, rhythm_json
+                analysis_version, pipeline_version, provider_versions
             ) VALUES (
                 :project_id, :shot_id, :start_time, :end_time, :duration,
                 :thumbnail_path, :frame_paths, :observations, :motion, :measured_motion,
                 :motion_summary, :typography, :text_regions, :typography_tracks,
                 :ae_hypothesis, :ae_recipe, :visual_effects, :analysis_error,
                 :has_text, :motion_type, :motion_confidence, :scene_type,
-                :analysis_version, :pipeline_version, :provider_versions, :rhythm_json
+                :analysis_version, :pipeline_version, :provider_versions
             )
             ON CONFLICT(project_id, start_time, end_time, analysis_version) DO UPDATE SET
                 start_time = excluded.start_time,
@@ -176,7 +173,6 @@ class ShotRepository:
                 analysis_version = excluded.analysis_version,
                 pipeline_version = excluded.pipeline_version,
                 provider_versions = excluded.provider_versions,
-                rhythm_json = excluded.rhythm_json,
                 updated_at = datetime('now')
             """,
             row,

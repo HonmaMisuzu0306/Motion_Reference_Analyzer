@@ -1,8 +1,8 @@
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
-from schemas.audio import AudioAnalysis, CutRhythm, RhythmSummary
+from schemas.audio import AudioAnalysis, without_cut_timing
 from schemas.measured_motion import MeasuredMotion
 from schemas.progress import AnalysisProgress
 from schemas.typography import TextRegion, TextTrack
@@ -40,7 +40,6 @@ class Shot(BaseModel):
     ae_recipe: dict[str, Any] = Field(default_factory=dict)
     measured_motion: MeasuredMotion = Field(default_factory=MeasuredMotion)
     motion_summary: dict[str, Any] = Field(default_factory=dict)
-    rhythm: CutRhythm = Field(default_factory=CutRhythm)
     analysis_version: str = "mra-analysis-v1"
     pipeline_version: str = "mra-pipeline-v1"
     provider_versions: dict[str, Any] = Field(default_factory=dict)
@@ -53,6 +52,11 @@ class Shot(BaseModel):
         default="",
         description="单 Shot 分析过程中的错误信息；Pipeline 不应因单个 Shot 失败而整体中止",
     )
+
+    @field_validator('ae_recipe')
+    @classmethod
+    def normalize_recipe(cls, value):
+        return without_cut_timing(value)
 
     @model_validator(mode='before')
     @classmethod
@@ -90,7 +94,6 @@ class Project(BaseModel):
     assets_dir: str | None = None
     shots: list[Shot] = Field(default_factory=list)
     audio: AudioAnalysis = Field(default_factory=AudioAnalysis)
-    rhythm_summary: RhythmSummary = Field(default_factory=RhythmSummary)
     analysis_status: str = "idle"
     analysis_message: str = ""
     library_warning: str = ""

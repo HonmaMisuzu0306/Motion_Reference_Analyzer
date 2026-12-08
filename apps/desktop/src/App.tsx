@@ -9,20 +9,20 @@ import {
   type AnalysisProgress,
   type NormalizedBBox,
   type ProjectStatus,
-  type RhythmSummary,
   type Shot,
   type StageProgress,
   type TextTrack,
   type VideoInfo,
 } from "./services/api";
 import { LibraryView } from "./components/LibraryView";
-import { CutRhythmView } from "./components/RhythmPanel";
 import { MotionTrajectoryView } from './components/MotionTrajectoryView';
 import { globalTotalsUnavailable } from './i18n/labels';
 import { MotionMeasurementSummary } from './components/MotionMeasurementSummary';
 import { AnimationPlanView } from './components/AnimationPlanView';
 import "./App.css";
 import { Workbench } from './workbench/Workbench';
+import { ToolbarMenu } from './workbench/ToolbarMenu';
+import { DEFAULT_LAYOUT, loadLayout, saveLayout } from './workbench/layout';
 import { MraMark, Icon, type IconName } from './design/icons';
 import type { ReactNode } from 'react';
 import { labelValue, displayRecipeText, formatRecipeNumber, formatRecipeRange, formatSamplingRate } from './i18n/labels';
@@ -46,7 +46,7 @@ const STATUS_LABELS: Record<string, string> = {
   preparing: "准备分析",
   scene_detect: "正在分镜",
   extract_frames: "正在提取代表帧",
-  audio_analysis: "正在音频节奏分析",
+  audio_analysis: "正在分析音频",
   vision_analysis: "正在 AI 视觉分析",
   cv_analysis: "正在 CV 运动测量",
   cv_motion_analysis: "正在 CV 运动测量",
@@ -75,7 +75,7 @@ const STAGE_LABELS: Record<string, string> = {
   preparing: "准备",
   scene_detect: "镜头检测",
   extract_frames: "代表帧提取",
-  audio_analysis: "音频节奏分析",
+  audio_analysis: "音频分析",
   vision_analysis: "AI 视觉分析",
   cv_analysis: "CV 运动分析",
   ocr_analysis: "OCR 文字识别",
@@ -280,12 +280,10 @@ function ProgressPanel({
 function App() {
   const restoring=useRef(true);
   const statusRevision=useRef(0);
-  const wholeMenu=useRef<HTMLDetailsElement>(null);
   const [backend,setBackend]=useState<BackendStatus>({status:'starting',endpoint:null,owned:false,instance_id:'',message:'正在启动本地分析服务…'});
   const [bootAttempt,setBootAttempt]=useState(0);
   const [video, setVideo] = useState<VideoInfo | null>(null);
   const [audio, setAudio] = useState<AudioAnalysis>();
-  const [rhythmSummary, setRhythmSummary] = useState<RhythmSummary>();
   const [videoSource, setVideoSource] = useState("");
   const [importSequence, setImportSequence] = useState(0);
   const [status, setStatus] = useState<AnalysisStatus>("idle");
@@ -303,6 +301,11 @@ function App() {
   const [libraryWarning, setLibraryWarning] = useState("");
   const [libraryNotice, setLibraryNotice] = useState("");
   const [view, setView] = useState<"analysis" | "library" | "projects" | "models" | "settings">("projects");
+  const [layout, setLayout] = useState(() => loadLayout(localStorage));
+
+  useEffect(() => {
+    saveLayout(localStorage, layout);
+  }, [layout]);
 
   const elapsed = useElapsed(progress);
 
@@ -322,7 +325,6 @@ function App() {
       setStatusMessage(data.message || "");
       setVideo(data.video);
       setAudio(data.audio);
-      setRhythmSummary(data.rhythm_summary);
       setVideoSource(data.video_source_id);
       setProjectId(data.library_project_id??null);
       setProgress(data.progress);
@@ -368,7 +370,8 @@ function App() {
         const restored=savedShots?.video_source_id===data.video_source_id?savedShots:null;
         setVideo(data.video as VideoInfo);
         setProjectId(data.library_project_id??null);
-        setAudio(undefined); setRhythmSummary(undefined); setVideoSource(data.video_source_id);
+        setAudio(undefined);
+        setVideoSource(data.video_source_id);
         setImportSequence(sequence=>sequence+1);
         setShotList(restored);
         setSelectedShotId(restored?.shots[0]?shotKey(restored.shots[0]):null);
@@ -385,7 +388,6 @@ function App() {
   }
 
   async function analyzeVideo(mode:'full'|'basic'='full') {
-    if(wholeMenu.current)wholeMenu.current.open=false;
     setView("analysis");
     setError("");
     setLoading(true);
@@ -440,8 +442,6 @@ function App() {
     setError(""); setLoading(true);
     try {
       await api.analyzeAudio(true);
-      const data = await api.listShots();
-      setShotList(data);
       await refreshStatus();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
@@ -485,40 +485,68 @@ function App() {
   return (
     <main className="container">
       <header className="app-bar">
-        <div className="brand">
+        <div className="brand" title="参考视频镜头分析与 AE 拆解工具">
           <MraMark size={26}/>
-          <div><h1>MRA</h1><p>参考视频镜头分析与 AE 拆解工具</p></div>
+          <h1>MRA</h1>
         </div>
 
         <nav className="nav-tabs" aria-label="主导航">
           {tabs.map(tab=><button key={tab.key} onClick={()=>setView(tab.key)} className={`nav-tab ${view===tab.key?'active':''}`} aria-current={view===tab.key?'page':undefined}><Icon name={tab.icon}/>{tab.label}</button>)}
         </nav>
-        <div className="toolbar-spacer" />
         <div className="action-bar">
           <button onClick={importVideo} disabled={busy} className={!video?'primary':''}>
             <Icon name="import"/>导入视频
           </button>
-          <details className="whole-analysis-menu" ref={wholeMenu}
-            onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}}
-            onKeyDown={e=>{if(e.key==='Escape'){e.currentTarget.open=false;e.currentTarget.querySelector('summary')?.focus()}}}>
-            <summary><Icon name="film"/>整片分析</summary>
-            <div className="whole-analysis-options">
-              <button disabled={busy||!video} onClick={()=>void analyzeVideo('basic')} title="分镜、运动测量与音频节奏"><Icon name="bolt"/>整片基础分析</button>
-              <button disabled={busy||!video} onClick={()=>void analyzeVideo('full')} title="同时运行视觉模型与 OCR"><Icon name="analyze"/>整片完整分析</button>
+          {view === 'analysis' && <>
+            <ToolbarMenu summary={<><Icon name="film"/>整片分析</>}>
+              <button disabled={busy || !video} onClick={() => void analyzeVideo('basic')} title="分镜、运动测量与音频波形">
+                <Icon name="bolt"/>整片基础分析
+              </button>
+              <button
+                disabled={busy || !video}
+                onClick={() => void analyzeVideo('full')}
+                title="同时运行视觉模型与 OCR，分析速度较慢，建议选择片段分析"
+              >
+                <Icon name="analyze"/>整片完整分析
+              </button>
+              <p className="toolbar-menu-note">完整分析速度较慢，建议选择片段分析</p>
+            </ToolbarMenu>
+            <ToolbarMenu summary={<><Icon name="export"/>导出</>}>
+              <button onClick={exportJson} disabled={shots.length === 0}>
+                <Icon name="json"/>导出 JSON
+              </button>
+              <button onClick={exportMarkdown} disabled={shots.length === 0}>
+                <Icon name="doc"/>导出 Markdown
+              </button>
+            </ToolbarMenu>
+            <button disabled={busy || !video} onClick={async () => {
+              try {
+                await api.saveProject();
+                setLibraryNotice("已保存到参考库");
+                await refreshStatus();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : String(err));
+              }
+            }}>
+              <Icon name="save"/>{libraryWarning ? "重试保存" : "保存"}
+            </button>
+            <div className="layout-actions" role="group" aria-label="工作台布局">
+              <button className="sm ghost icon-btn" title="切换镜头面板" aria-label="切换镜头面板"
+                aria-pressed={!layout.leftCollapsed}
+                onClick={() => setLayout(current => ({ ...current, leftCollapsed: !current.leftCollapsed }))}>
+                <Icon name="panelLeft" size={16}/>
+              </button>
+              <button className="sm ghost icon-btn" title="切换详情面板" aria-label="切换详情面板"
+                aria-pressed={!layout.rightCollapsed}
+                onClick={() => setLayout(current => ({ ...current, rightCollapsed: !current.rightCollapsed }))}>
+                <Icon name="panelRight" size={16}/>
+              </button>
+              <button className="sm ghost icon-btn" title="恢复默认布局" aria-label="恢复默认布局"
+                onClick={() => setLayout({ ...DEFAULT_LAYOUT })}>
+                <Icon name="reset" size={16}/>
+              </button>
             </div>
-          </details>
-          <div className="segmented" role="group" aria-label="导出">
-            <button onClick={exportJson} disabled={shots.length === 0}>
-              <Icon name="json"/>导出 JSON
-            </button>
-            <button onClick={exportMarkdown} disabled={shots.length === 0}>
-              <Icon name="doc"/>导出 Markdown
-            </button>
-          </div>
-          <button disabled={busy || !video} onClick={async () => {
-            try { await api.saveProject(); setLibraryNotice("已保存到 参考库"); await refreshStatus(); }
-            catch (err) { setError(err instanceof Error ? err.message : String(err)); }
-          }}><Icon name="save"/>{libraryWarning ? "重试保存" : "保存到参考库"}</button>
+          </>}
         </div>
       </header>
 
@@ -548,9 +576,25 @@ function App() {
 
       {showProgressPanel && <ProgressPanel progress={progress} elapsed={elapsed} />}
 
-      <Workbench key={JSON.stringify([videoSource, importSequence])} video={video} source={videoSource} shots={shots} selected={selectedShot} audio={audio} summary={rhythmSummary} busy={busy} selections={selections} ensureProject={ensureSelectionProject} onSelectionSubmit={submitSelection}
-        onSelect={shot=>setSelectedShotId(shotKey(shot))} onAnalyze={analyzeAudio}
-        detail={seek=>selectedShot?<ShotDetail shot={selectedShot} onSeekSource={videoSource ? seek : undefined}/>:<div className="empty-state"><Icon name="film" size={28}/><p>播放原片，圈选想拆解的片段</p></div>}/>
+      <Workbench
+        key={JSON.stringify([videoSource, importSequence])}
+        video={video}
+        source={videoSource}
+        shots={shots}
+        selected={selectedShot}
+        audio={audio}
+        busy={busy}
+        layout={layout}
+        setLayout={setLayout}
+        selections={selections}
+        ensureProject={ensureSelectionProject}
+        onSelectionSubmit={submitSelection}
+        onSelect={shot => setSelectedShotId(shotKey(shot))}
+        onAnalyze={analyzeAudio}
+        detail={seek => selectedShot
+          ? <ShotDetail shot={selectedShot} onSeekSource={videoSource ? seek : undefined}/>
+          : <div className="empty-state"><Icon name="film" size={28}/><p>播放原片，圈选想拆解的片段</p></div>}
+      />
       </>}
       </div>
 
@@ -600,7 +644,6 @@ function ShotDetail({ shot, onSeekSource }: { shot: Shot; onSeekSource?: (time: 
         </section>
       )}
 
-      <Section icon="wave" title="切镜节奏"><CutRhythmView rhythm={shot.rhythm} /></Section>
 
       <section className="detail-section">
         <h3><Icon name="frame"/>代表帧<a className="section-link" href={api.getFrameUrl(shot.shot_id,'contact.jpg',shot.library_id)} target='_blank' rel='noreferrer'>查看联系表</a></h3>{shot.typography_tracks.length>0&&<label className="check-row"><input type='checkbox' checked={overlay} onChange={e=>setOverlay(e.target.checked)}/>文字轨迹平均范围</label>}{overlay&&<p className='muted'>区域为文字轨迹平均范围，非当前帧精确检测</p>}
@@ -615,7 +658,7 @@ function ShotDetail({ shot, onSeekSource }: { shot: Shot; onSeekSource?: (time: 
         </div>
       </section>
 
-      <Section icon="sparkle" title="画面观察">{(shot.provider_versions?.vision as {provider?:string}|undefined)?.provider==='disabled'&&<p className='muted'>基础分析已省略视觉模型，仅提供分镜、运动测量和音频节奏</p>}
+      <Section icon="sparkle" title="画面观察">{(shot.provider_versions?.vision as {provider?:string}|undefined)?.provider==='disabled'&&<p className='muted'>基础分析提供分镜、运动测量和音频波形</p>}
         <dl className="kv">
           <Field label="主体">{labelValue("value", observations.subject_type)}</Field>
           <Field label="主体位置">{labelValue("value", observations.subject_position)}</Field>
