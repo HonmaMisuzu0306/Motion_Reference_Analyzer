@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-import os
-
 import pytest
 from fastapi.testclient import TestClient
 
-os.environ["VISION_PROVIDER"] = "mock"
-os.environ["OCR_PROVIDER"] = "mock"
-
-from app.main import app  # noqa: E402
+from app.main import app
 from db.connection import set_db_path
 
 

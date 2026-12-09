@@ -11,8 +11,6 @@ from db.connection import set_db_path
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setenv('VISION_PROVIDER', 'mock')
-    monkeypatch.setenv('OCR_PROVIDER', 'mock')
     monkeypatch.setenv('AUTO_SAVE_TO_LIBRARY', 'false')
     reset_config()
     set_db_path(tmp_path / 'library.db')
@@ -29,7 +27,9 @@ def analyze(client, sample_video):
     assert client.post('/api/v1/video/analyze').status_code == 200
 
 
-def test_manual_save_search_inspector_media_recipe_and_restart(client, sample_video):
+def test_manual_save_search_inspector_media_and_restart(client, sample_video):
+    import json
+
     analyze(client, sample_video)
     assert client.get('/api/v1/library/projects').json()['projects'] == []
     saved = client.post('/api/v1/library/save')
@@ -39,29 +39,21 @@ def test_manual_save_search_inspector_media_recipe_and_restart(client, sample_vi
     assert found
     sid = found[0]['id']
     detail = client.get(f'/api/v1/library/shots/{sid}').json()
-    assert detail['ae_recipe']
-    assert detail['measured_motion']['sampling_target_fps'] == 8
-    assert detail['ae_recipe']['measured_motion']['sampling_target_fps'] == 8
-    assert detail['ae_recipe']['animation_plan']['source_start'] == detail['start_time']
-    assert detail['observations'] != detail['ae_hypothesis']
+    assert detail['shot_id'] == found[0]['shot_id']
+    assert detail['frame_timestamps']
     assert client.get(f'/api/v1/library/shots/{sid}/thumbnail').status_code == 200
-    assert client.get(f'/api/v1/library/shots/{sid}/recipe').json() == detail['ae_recipe']
-    exported = client.post(f'/api/v1/library/shots/{sid}/export/recipe')
-    assert exported.status_code == 200, exported.text
-    import json
-    assert json.loads(Path(exported.json()['path']).read_text(encoding='utf-8')) == detail['ae_recipe']
     assert client.get(f'/api/v1/library/shots/{sid}/source', headers={'Range': 'bytes=0-99'}).status_code == 206
     assert client.put(f'/api/v1/library/shots/{sid}/tags', json={'tags': ['favorite']}).status_code == 200
     api.reset_project_state()
     api.reset_library()
     assert client.get(f'/api/v1/library/shots/{sid}').json()['manual_tags'] == ['favorite']
     assert client.post(f'/api/v1/library/projects/{pid}/load').status_code == 200
-    assert client.get('/api/v1/shots').json()['shots'][0]['ae_recipe']
+    assert client.get('/api/v1/shots').json()['shots']
     exported_project = client.post('/api/v1/export/json').json()
     reloaded = json.loads(Path(exported_project['path']).read_text(encoding='utf-8'))
-    assert reloaded['shots'][0]['measured_motion']['sampling_target_fps'] == 8
+    assert reloaded['shots'][0]['shot_id'] == detail['shot_id']
     report = client.post('/api/v1/export/markdown').json()
-    assert '目标采样率：8 帧/秒' in Path(report['path']).read_text(encoding='utf-8')
+    assert detail['shot_id'] in Path(report['path']).read_text(encoding='utf-8')
 
 
 def test_sqlite_failure_preserves_analysis_and_retry(client, monkeypatch, sample_video):
@@ -80,26 +72,6 @@ def test_sqlite_failure_preserves_analysis_and_retry(client, monkeypatch, sample
     monkeypatch.setattr(api, '_get_library', real)
     assert client.post('/api/v1/library/save').status_code == 200
     assert client.get('/api/v1/project/status').json()['library_warning'] == ''
-
-
-def test_typography_failure_keeps_recipe_and_marks_warning(client, monkeypatch, sample_video):
-    from ocr.provider import MockOCRProvider
-    from schemas.typography import TextRegion, TypographyAnalysis
-    from vision.mock import MockVisionProvider
-
-    class DetectedText(MockOCRProvider):
-        def analyze_frame(self, image, **kwargs):
-            return [TextRegion(text='TITLE', normalized_text='title', confidence=.99,
-                               frame_timestamp=kwargs['frame_timestamp'])]
-
-    monkeypatch.setattr(api, 'create_ocr_provider', lambda config: DetectedText())
-    monkeypatch.setattr(MockVisionProvider, 'analyze_text_region',
-                        lambda *args: TypographyAnalysis(analysis_error='VLM unavailable'))
-    analyze(client, sample_video)
-    status = client.get('/api/v1/project/status').json()
-    assert status['status'] == 'completed_with_warnings'
-    assert status['progress']['stages']['typography_analysis']['failed'] > 0
-    assert client.get('/api/v1/shots').json()['shots'][0]['ae_recipe']
 
 
 def test_loaded_versions_keep_distinct_details_and_frames(client, tmp_path, sample_video):

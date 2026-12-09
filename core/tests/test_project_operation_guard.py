@@ -13,8 +13,6 @@ from schemas import Project, Shot, TimeRange, VideoInfo
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setenv('VISION_PROVIDER', 'mock')
-    monkeypatch.setenv('OCR_PROVIDER', 'mock')
     monkeypatch.setenv('AUTO_SAVE_TO_LIBRARY', 'false')
     reset_config()
     with TestClient(app) as value:

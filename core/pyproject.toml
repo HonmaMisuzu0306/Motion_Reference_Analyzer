@@ -1,6 +1,6 @@
 [project]
 name = "motion-reference-analyzer"
-version = "1.10.2"
+version = "2.0.0"
 description = "Motion Reference Analyzer Core"
 requires-python = ">=3.12"
 dependencies = [
@@ -10,7 +10,6 @@ dependencies = [
     "pydantic>=2.9.0",
     "pydantic-settings>=2.6.0",
     "av>=19.0.2",
-    "opencv-contrib-python==4.10.0.84",
     "opencv-python==4.10.0.84",
     "numpy>=2.0.0",
     "Pillow>=11.0.0",
@@ -28,10 +27,6 @@ dev = [
     "pytest-asyncio>=0.24.0",
     "ruff>=0.7.0",
 ]
-ocr = [
-    "paddlepaddle==3.3.1",
-    "paddleocr==3.7.0",
-]
 
 [tool.ruff]
 line-length = 100
@@ -47,4 +42,4 @@ testpaths = ["tests"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["app*", "video*", "vision*", "cv*", "ocr*", "recipe*", "schemas*", "db*", "audio*", "projects*", "models*", "selection*"]
+include = ["app*", "video*", "schemas*", "db*", "audio*", "projects*", "models*", "selection*"]

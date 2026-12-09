@@ -5,6 +5,7 @@ from bisect import bisect_right
 from collections import OrderedDict
 from concurrent.futures import Future
 from contextlib import contextmanager
+from hashlib import sha256
 from io import BytesIO
 from itertools import pairwise
 from math import isfinite
@@ -14,12 +15,13 @@ from weakref import ref
 import av
 from fastapi import APIRouter, HTTPException, Query, Response
 from PIL import Image
+from pydantic import BaseModel
 
 from app import api
 from app.runtime_paths import get_runtime_paths
 from app.settings import atomic_json
 from db.paths import resolve_path
-from video.frame_sampler import midpoint_frame
+from video.frame_sampler import _decode_from_seek, midpoint_frame
 from video.metadata import picture_duration
 from video.playback_file import (
     PlaybackSourceChanged,
@@ -30,8 +32,9 @@ from video.playback_file import (
 )
 from video.scene_detect import detect_scene_index as detect_scenes
 from video.scene_detect import scene_ranges
-from video.scene_dino import dino_session
+from video.scene_dino import dino_model
 from video.scene_features import SCENE_DETECT_VERSION
+from video.timing import relative_frame_time
 
 router = APIRouter()
 _lock = Lock()
@@ -165,16 +168,29 @@ def _valid_panel_events(events, ends):
     return True
 
 
-def _index(path, file, digest, check_source):
+def _read_index(path, digest, *, manual=False):
     try:
         saved = json.loads(path.read_bytes())
         if (isinstance(saved, dict) and saved.get('source_hash') == digest
-                and saved.get('version') == SCENE_DETECT_VERSION and _valid_ends(saved.get('ends'))
+                and (saved.get('manual_edited') is True if manual
+                     else saved.get('version') == SCENE_DETECT_VERSION)
+                and _valid_ends(saved.get('ends'))
                 and _valid_transitions(saved.get('transitions'), saved['ends'])
                 and _valid_panel_events(saved.get('panel_events'), saved['ends'])):
             return scene_ranges(saved['ends'], saved['transitions'], saved['panel_events'])
     except (FileNotFoundError, ValueError):
         pass
+
+
+def is_legacy_manual_index(root, path):
+    return (path.suffix == '.json' and path.parent.parent == root / 'scene-index'
+            and _read_index(path, path.stem, manual=True) is not None)
+
+
+def _index(path, file, digest, check_source):
+    saved = _read_index(path, digest)
+    if saved is not None:
+        return saved
     scenes = detect_scenes(file, check_current=check_source)
     ends = [scene['end'] for scene in scenes]
     if not _valid_ends(ends):
@@ -187,15 +203,164 @@ def _index(path, file, digest, check_source):
     return scenes
 
 
+class SceneIndexEditRequest(BaseModel):
+    video_source_id: str
+    cuts: list[float]
+
+
+class FrameCountRequest(BaseModel):
+    video_source_id: str
+    ranges: list[tuple[float, float]]
+
+
+@router.post('/video/frame-counts')
+def frame_counts(req: FrameCountRequest):
+    if not req.ranges or any(
+        not isfinite(start) or not isfinite(end) or not 0 <= start < end
+        for start, end in req.ranges
+    ):
+        raise HTTPException(400, '请选择有效的起止时间')
+    bounds = sorted({time for interval in req.ranges for time in interval})
+    with _source(req.video_source_id) as (file, _, check_source), av.open(file) as container:
+        stream = container.streams.video[0]
+        frames = _decode_from_seek(container, stream, bounds[0] or None)
+        boundary = iter(bounds)
+        target = next(boundary, None)
+        counts = {}
+        count = 0
+        for frame in frames:
+            timestamp = relative_frame_time(stream, frame.pts, frame.time_base)
+            while target is not None and target <= timestamp:
+                counts[target] = count
+                target = next(boundary, None)
+            if target is None:
+                break
+            count += 1
+            if count % 256 == 0:
+                check_source()
+        counts.update((time, count) for time in bounds if time not in counts)
+    return {'frame_counts': [counts[end] - counts[start] for start, end in req.ranges]}
+
+
+def _scene_index_path(digest: str):
+    path, session = dino_model()
+    if session is None:
+        version = f'{SCENE_DETECT_VERSION}-fallback'
+    else:
+        info = path.stat()
+        model_key = sha256(f'{path}:{info.st_size}:{info.st_mtime_ns}'.encode()).hexdigest()[:16]
+        version = f'{SCENE_DETECT_VERSION}-{model_key}'
+    return get_runtime_paths().cache / 'scene-index' / version / f'{digest}.json'
+
+
+def _manual_index_path(digest: str):
+    return get_runtime_paths().data_root / 'manual-scene-index' / f'{digest}.json'
+
+
+def _scene_index_for_source(file, digest, check_source, path):
+    manual = _read_index(_manual_index_path(digest), digest, manual=True)
+    if manual is None:
+        for legacy in _legacy_manual_paths(digest):
+            manual = _read_index(legacy, digest, manual=True)
+            if manual is not None:
+                break
+    if manual is not None:
+        return manual
+    return _shared(('index', path), lambda: _index(path, file, digest, check_source))
+
+
+def _legacy_manual_paths(digest):
+    root = get_runtime_paths().cache / 'scene-index'
+    return (root / version / f'{digest}.json' for version in (
+        SCENE_DETECT_VERSION, f'{SCENE_DETECT_VERSION}-fallback',
+    ))
+
+
+def validate_cuts(
+    cuts: list[float], duration: float, fps: float, existing_cuts: list[float],
+) -> list[float]:
+    if not isfinite(duration) or duration <= 0:
+        raise HTTPException(400, '视频时长无效，无法调整切点')
+    if not all(isfinite(cut) for cut in cuts):
+        raise HTTPException(400, '切点时间必须为有效数字')
+    min_duration = max(0.02, 0.5 / fps) if fps > 0 else 0.02
+    unchanged = set(pairwise([0.0, *existing_cuts, duration]))
+    for start, end in pairwise([0.0, *cuts, duration]):
+        if end <= start:
+            raise HTTPException(400, '切点须按时间顺序排列，并位于视频范围内')
+        if (start != 0 or end != duration) and end - start < min_duration - 1e-9:
+            if (start, end) not in unchanged:
+                raise HTTPException(400, '相邻切点间隔过短，请拉开后重试')
+    return cuts
+
+
 @router.get('/video/scene-index')
 def scene_index(identity: str):
     with _source(identity) as (file, digest, check_source):
-        version = SCENE_DETECT_VERSION if dino_session() is not None else f'{SCENE_DETECT_VERSION}-fallback'
-        path = get_runtime_paths().cache / 'scene-index' / version / f'{digest}.json'
-        scenes = _shared(('index', path), lambda: _index(path, file, digest, check_source))
+        path = _scene_index_path(digest)
+        scenes = _scene_index_for_source(file, digest, check_source, path)
         # Even a Matroska file without stream duration now has a known picture end.
         _shared(('duration', digest), lambda: scenes[-1]['end'])
         return {'video_source_id': identity, 'scenes': scenes}
+
+
+@router.put('/video/scene-index')
+@api._exclusive_project_operation
+def update_scene_index(req: SceneIndexEditRequest):
+    with _source(req.video_source_id) as (file, digest, check_source):
+        path = _scene_index_path(digest)
+        existing_scenes = _scene_index_for_source(file, digest, check_source, path)
+        duration = existing_scenes[-1]['end']
+        fps = api._project_state.video.fps if api._project_state.video else 0.0
+        cuts = validate_cuts(req.cuts, duration, fps, [scene['end'] for scene in existing_scenes[:-1]])
+        ends = [*cuts, duration]
+        boundary_set = set(ends[:-1])
+        transitions = []
+        for scene in existing_scenes:
+            transition = scene.get('transition_in')
+            if not transition:
+                continue
+            cut = transition.get('cut')
+            matched_cut = next((b for b in boundary_set if abs(b - cut) <= 1e-3), None)
+            if matched_cut is None:
+                continue
+            updated = {**transition, 'cut': matched_cut}
+            if _valid_transitions([*transitions, updated], ends):
+                transitions.append(updated)
+        panels = [
+            event
+            for scene in existing_scenes
+            for event in scene.get('panel_events', ())
+            if _valid_panel_events([event], ends)
+        ]
+        scenes = scene_ranges(ends, transitions, panels)
+        check_source()
+        atomic_json(_manual_index_path(digest), {
+            'source_hash': digest,
+            'version': SCENE_DETECT_VERSION,
+            'ends': ends,
+            'transitions': transitions,
+            'panel_events': panels,
+            'manual_edited': True,
+        })
+        return {'video_source_id': req.video_source_id, 'scenes': scenes, 'manual_edited': True}
+
+
+@router.delete('/video/scene-index')
+@api._exclusive_project_operation
+def reset_scene_index(identity: str):
+    with _source(identity) as (file, digest, check_source):
+        path = _scene_index_path(digest)
+        for legacy in _legacy_manual_paths(digest):
+            if _read_index(legacy, digest, manual=True) is not None:
+                legacy.unlink()
+                with _lock:
+                    _recent.pop(('index', legacy), None)
+        scenes = _shared(('index', path), lambda: _index(path, file, digest, check_source))
+        check_source()
+        _manual_index_path(digest).unlink(missing_ok=True)
+        _shared(('duration', digest), lambda: scenes[-1]['end'])
+        return {'video_source_id': identity, 'scenes': scenes, 'manual_edited': False}
 
 
 def _thumbnail(file, digest, start, end, check_source):

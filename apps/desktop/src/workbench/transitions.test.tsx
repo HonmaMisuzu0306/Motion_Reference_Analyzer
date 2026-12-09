@@ -17,8 +17,8 @@ const scenes = [{shot_id:'S1',start:0,end:10,duration:10},
 
 function analyzedShots(event=transition):Shot[] {
   return scenes.map(scene=>({shot_id:scene.shot_id,time:{start:scene.start,end:scene.end,duration:scene.duration},frames:[],
-    provider_versions:scene.transition_in?{scene_transition_in:event}:{},observations:{},motion:{},measured_motion:{},
-    motion_summary:{},typography:{},visual_effects:[],ae_hypothesis:{},ae_recipe:{},text_regions:[],typography_tracks:[]}));
+    provider_versions:scene.transition_in?{scene_transition_in:event}:{},measured_motion:{},
+    motion_summary:{},ae_recipe:{}}));
 }
 
 it.each(['browse', 'analyzed'])('从%s镜头恢复转场，整段直接使用现有选区分析', async mode => {
@@ -26,8 +26,7 @@ it.each(['browse', 'analyzed'])('从%s镜头恢复转场，整段直接使用现
   const shots: Shot[] = mode === 'analyzed' ? scenes.map(scene => ({
     shot_id:scene.shot_id,time:{start:scene.start,end:scene.end,duration:scene.duration},frames:[],
     provider_versions:scene.transition_in?{scene_transition_in:scene.transition_in}:{},
-    observations:{},motion:{},measured_motion:{},motion_summary:{},typography:{},visual_effects:[],
-    ae_hypothesis:{},ae_recipe:{},text_regions:[],typography_tracks:[],
+    measured_motion:{},motion_summary:{},ae_recipe:{},
   })) : [];
   const submit = vi.fn().mockResolvedValue(undefined);
   render(<Workbench video={video} source="source" shots={shots} selected={null} busy={false}
@@ -41,7 +40,7 @@ it.each(['browse', 'analyzed'])('从%s镜头恢复转场，整段直接使用现
   expect(screen.getByRole('slider', {name:'播放头'}).getAttribute('aria-valuenow')).toBe('10');
   expect((screen.getByLabelText('入点（秒）') as HTMLInputElement).value).toBe('8');
   expect((screen.getByLabelText('出点（秒）') as HTMLInputElement).value).toBe('12');
-  fireEvent.click(screen.getByRole('button', {name:'分析片段'}));
+  fireEvent.click(screen.getByRole('button', {name:'保存切片'}));
   await waitFor(()=>expect(submit).toHaveBeenCalledWith({kind:'clip',start:8,end:12}));
   const browser = screen.getByRole('complementary', {name:'镜头浏览'});
   expect(within(browser).getAllByRole('button', {name:/S[12]/})).toHaveLength(2);

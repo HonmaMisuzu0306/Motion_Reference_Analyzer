@@ -1,6 +1,6 @@
 """M6 reproducible acceptance: encoded AAC/MP4 and real audio algorithms.
 
-Vision and OCR use mock providers in this focused acceptance. No user library is modified.
+Uses an isolated library and generated media.
 """
 import json
 import os
@@ -23,10 +23,7 @@ from video.scene_detect import detect_scenes
 def main():
     out = ROOT / 'output' / 'm6_acceptance'
     out.mkdir(parents=True, exist_ok=True)
-    os.environ['VISION_PROVIDER'] = 'mock'
-    os.environ['OCR_PROVIDER'] = 'mock'
-    for name in ['VISION', 'CV', 'OCR', 'TYPOGRAPHY', 'AUDIO']:
-        os.environ[f'{name}_CACHE_DIR'] = str(out / f'{name.lower()}_cache')
+    os.environ['AUDIO_CACHE_DIR'] = str(out / 'audio_cache')
     reset_config()
     set_db_path(out / 'library.db')
     api.reset_library()
@@ -65,7 +62,7 @@ def main():
                 'shifted_scenes': shifted_scenes,
                 'json_path': exported['path'], 'markdown_path': markdown['path'],
                 'audio_algorithm': 'real librosa + PyAV AAC decode',
-                'vision_ocr': 'mock (focused M6 acceptance)', 'default_library_modified': False}
+                'default_library_modified': False}
     (out / 'result.json').write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps({'bpm': status['audio']['tempo_bpm'], 'cuts': [s['rhythm'] for s in shots],
                       'summary': status['rhythm_summary'], 'evidence': str(out / 'result.json')}, ensure_ascii=False, indent=2))

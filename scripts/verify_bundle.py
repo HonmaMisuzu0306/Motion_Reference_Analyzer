@@ -44,7 +44,7 @@ if redistributables:
     shell = shutil.which('pwsh') or shutil.which('powershell') or 'powershell'
     verification=subprocess.run([shell,'-NoProfile','-NonInteractive','-Command',command],input=json.dumps(sorted(set(redistributables))),text=True,capture_output=True)
     assert verification.returncode==0,verification.stderr
-report={'version':'1.10.2','files':sum(p.is_file() for p in files),'bytes':sum(p.stat().st_size for p in files if p.is_file()),
+report={'version':'2.0.0','files':sum(p.is_file() for p in files),'bytes':sum(p.stat().st_size for p in files if p.is_file()),
         'executable_sha256':hashlib.sha256((bundle/'mra-core.exe').read_bytes()).hexdigest(),'sources':inputs}
 (root/'output/v1_build/runtime_provenance.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
 print(json.dumps({key:value for key,value in report.items() if key!='sources'}))

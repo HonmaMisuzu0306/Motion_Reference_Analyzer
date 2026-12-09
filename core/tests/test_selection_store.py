@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from db.schema import init_schema
+from db.schema import SCHEMA_VERSION, init_schema
 from selection.store import SelectionStore
 
 
@@ -43,7 +43,7 @@ def test_additive_v5_migration_keeps_existing_rows_and_fk(tmp_path):
     store = SelectionStore(path)
     rid = store.create(1, 'clip', 'sha', {'start': 1, 'end': 4}, 'assets')
     with sqlite3.connect(path) as conn:
-        assert conn.execute('PRAGMA user_version').fetchone()[0] == 6
+        assert conn.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION
         assert conn.execute('SELECT * FROM projects').fetchall() == before
     assert store.get(rid)['request'] == {'start': 1, 'end': 4}
     with pytest.raises(sqlite3.IntegrityError):

@@ -7,6 +7,8 @@ import re
 import sqlite3
 from pathlib import Path
 
+SCHEMA_VERSION = 8
+
 CREATE_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -46,6 +48,10 @@ CREATE TABLE IF NOT EXISTS shots (
     analysis_error TEXT DEFAULT '',
     has_text INTEGER DEFAULT 0,
     motion_type TEXT DEFAULT '',
+    starred INTEGER DEFAULT 0,
+    note TEXT DEFAULT '',
+    embedding BLOB DEFAULT NULL,
+    embedding_version TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now')),
     UNIQUE(project_id, shot_id),
@@ -110,6 +116,7 @@ CREATE INDEX IF NOT EXISTS idx_shots_project ON shots(project_id);
 CREATE INDEX IF NOT EXISTS idx_shots_time ON shots(start_time, end_time);
 CREATE INDEX IF NOT EXISTS idx_shots_motion ON shots(motion_type);
 CREATE INDEX IF NOT EXISTS idx_shots_has_text ON shots(has_text);
+CREATE INDEX IF NOT EXISTS idx_shots_starred ON shots(starred);
 """
 
 
@@ -230,7 +237,7 @@ def init_schema(conn: sqlite3.Connection | None = None) -> bool:
         own = False
 
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version > 6:
+    if version > SCHEMA_VERSION:
         raise ValueError(f"Unsupported future library schema: {version}")
     conn.executescript(CREATE_SCHEMA_SQL)
     if version < 2:
@@ -283,6 +290,22 @@ def init_schema(conn: sqlite3.Connection | None = None) -> bool:
             if name not in existing:
                 conn.execute(f'ALTER TABLE projects ADD COLUMN {name} {declaration}')
         conn.execute("UPDATE projects SET display_name=name WHERE display_name='' OR display_name IS NULL")
+    if version < 7:
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(shots)")}
+        for name, declaration in {
+            "starred": "INTEGER DEFAULT 0",
+            "note": "TEXT DEFAULT ''",
+        }.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE shots ADD COLUMN {name} {declaration}")
+    if version < 8:
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(shots)")}
+        for name, declaration in {
+            "embedding": "BLOB DEFAULT NULL",
+            "embedding_version": "TEXT DEFAULT ''",
+        }.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE shots ADD COLUMN {name} {declaration}")
     conn.executescript(INDEXES_SQL)
     conn.executescript("""
         CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_hash ON projects(video_hash)
@@ -330,7 +353,7 @@ def init_schema(conn: sqlite3.Connection | None = None) -> bool:
             conn.execute('DROP TABLE selection_analyses')
             conn.execute('ALTER TABLE selection_analyses_new RENAME TO selection_analyses')
             conn.execute('CREATE INDEX idx_selection_project_created ON selection_analyses(project_id,created_at DESC)')
-    conn.execute("PRAGMA user_version = 6")
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
     if own:
         conn.close()

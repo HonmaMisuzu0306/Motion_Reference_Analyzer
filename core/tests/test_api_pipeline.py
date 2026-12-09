@@ -2,20 +2,15 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-# 强制使用 mock provider，避免真实模型/依赖阻塞测试
-os.environ["VISION_PROVIDER"] = "mock"
-os.environ["OCR_PROVIDER"] = "mock"
-
-from app.main import app  # noqa: E402, I001
+from app.main import app
 
 
 def test_import_and_analyze_sample_video(sample_video):
-    """端到端：导入样本视频并完成分析，确认进度与 Shot 结构完整。"""
+    """端到端：导入样本视频并完成轻量化分镜分析，确认进度与 Shot 结构完整。"""
     client = TestClient(app)
 
     # 1. 导入视频
@@ -37,33 +32,33 @@ def test_import_and_analyze_sample_video(sample_video):
     status = res.json()
     assert status["progress"]["status"] in {"done", "completed_with_warnings"}
     assert status["progress"]["overall_progress"] == 1.0
-    assert "ocr_analysis" in status["progress"]["stages"]
-    assert "typography_analysis" in status["progress"]["stages"]
+    assert status["progress"]["stages"]["scene_detect"]["status"] == "completed"
+    assert status["progress"]["stages"]["extract_frames"]["status"] == "completed"
+    assert status["progress"]["stages"]["cv_analysis"]["status"] == "skipped"
+    assert status["progress"]["stages"]["recipe_generation"]["status"] == "skipped"
 
-    # 4. Shot 详情包含新字段
-    res = client.get(f"/api/v1/shots/{data['shots'][0]['shot_id']}")
+    # 4. Shot 详情包含起止时间与代表帧
+    first_shot_id = data["shots"][0]["shot_id"]
+    res = client.get(f"/api/v1/shots/{first_shot_id}")
     assert res.status_code == 200
     shot = res.json()
-    assert "text_regions" in shot
-    assert "typography_tracks" in shot
-    assert "ae_recipe" in shot
-    plan = shot['ae_recipe']['animation_plan']
-    assert plan['source_start'] == shot['time']['start']
-    assert plan['source_end'] == shot['time']['end']
+    assert shot["frames"]
+    assert shot["frame_timestamps"]
+    assert shot["time"]["end"] > shot["time"]["start"]
 
     # 5. 导出 Markdown
     res = client.post("/api/v1/export/markdown")
     assert res.status_code == 200
     export = res.json()
     assert Path(export["path"]).exists()
-    assert "Typography" in export["markdown"] or "文字" in export["markdown"]
-    assert '关键帧时间' in export['markdown']
-    assert '试作' in export['markdown']
+    assert first_shot_id in export["markdown"]
+    assert "起止时间" in export["markdown"]
+    assert "帧号" in export["markdown"]
+    assert "运动 (AI)" not in export["markdown"]
 
     # 6. 导出 JSON
     res = client.post("/api/v1/export/json")
     assert res.status_code == 200
     export = res.json()
     assert Path(export["path"]).exists()
-    assert "typography_tracks" in export["data"]["shots"][0]
-    assert export['data']['shots'][0]['ae_recipe']['animation_plan'] == plan
+    assert export["data"]["shots"][0]["shot_id"] == first_shot_id

@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from db.paths import store_path
-from db.schema import init_schema
+from db.schema import SCHEMA_VERSION, init_schema
 from schemas.audio import INSUFFICIENT_BEATS_MESSAGE, normalize_audio_payload, without_cut_timing
 
 _HISTORICAL_WARNINGS = {
@@ -52,7 +52,8 @@ class SelectionStore:
         self.database.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as conn:
             definition = conn.execute("SELECT sql FROM sqlite_master WHERE name='selection_analyses'").fetchone()
-            if conn.execute('PRAGMA user_version').fetchone()[0] != 6 or not definition or 'completed_with_warnings' not in definition[0]:
+            version = conn.execute('PRAGMA user_version').fetchone()[0]
+            if version != SCHEMA_VERSION or not definition or 'completed_with_warnings' not in definition[0]:
                 init_schema(conn)
 
     @contextmanager

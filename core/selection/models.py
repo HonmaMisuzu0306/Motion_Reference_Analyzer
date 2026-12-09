@@ -6,8 +6,6 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from selection.blend import MAX_SECONDS
-
 
 class FrameIdentity(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -40,7 +38,6 @@ def validate_range(start: float, end: float, duration: float) -> None:
 class SelectionRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', frozen=True)
     kind: Literal['frame', 'clip']
-    measurement: Literal['opacity_blend'] | None = None
     frame: FrameIdentity | None = None
     preview_token: str | None = None
     start: float | None = Field(default=None, allow_inf_nan=False)
@@ -49,16 +46,12 @@ class SelectionRequest(BaseModel):
     @model_validator(mode='after')
     def check_shape(self):
         if self.kind == 'frame':
-            if self.measurement:
-                raise ValueError('叠化测量需要视频选区')
             if self.frame is None or not self.preview_token or self.start is not None or self.end is not None:
                 raise ValueError('单帧须先定位画面并提供预览身份')
         else:
             if self.start is None or self.end is None or self.frame is not None or self.preview_token is not None:
                 raise ValueError('片段须提供入点、出点')
             validate_range(self.start, self.end, max(self.end, 0))
-            if self.measurement and self.end - self.start > MAX_SECONDS:
-                raise ValueError(f'叠化测量最长为{MAX_SECONDS}秒')
         return self
 
 

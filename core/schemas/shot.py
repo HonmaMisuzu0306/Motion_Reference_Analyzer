@@ -52,6 +52,9 @@ class Shot(BaseModel):
         default="",
         description="单 Shot 分析过程中的错误信息；Pipeline 不应因单个 Shot 失败而整体中止",
     )
+    starred: bool = False
+    note: str = ""
+    manual_tags: list[str] = Field(default_factory=list)
 
     @field_validator('ae_recipe')
     @classmethod

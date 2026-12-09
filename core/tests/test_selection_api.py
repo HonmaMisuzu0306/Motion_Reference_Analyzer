@@ -13,8 +13,6 @@ from tests.test_audio import write_av_video
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    monkeypatch.setenv('VISION_PROVIDER', 'mock')
-    monkeypatch.setenv('OCR_PROVIDER', 'mock')
     reset_config()
     source = write_av_video(tmp_path / 'source.mp4', duration=2)
     with TestClient(app) as client:
@@ -129,18 +127,25 @@ def test_thread_start_failure_releases_lock_and_marks_record(setup, monkeypatch)
     assert client.post('/api/v1/project/save').status_code == 200
 
 
-def test_missing_models_and_cross_project_token_rejected_without_rows(setup):
-    from app.config import get_config
-
+def test_forged_frame_and_cross_project_token_rejected_without_rows(setup, tmp_path):
     client, pid, _ = setup
     position = client.get(f'/api/v1/projects/{pid}/frame-position?time=0.1').json()
     forged = dict(position['frame'], pts=position['frame']['pts'] + 1)
     route = f'/api/v1/projects/{pid}/selection-analyses'
-    assert client.post(route, json={'kind': 'frame', 'frame': forged, 'preview_token': position['preview_token']}).status_code == 409
-    get_config().ocr_provider = 'paddleocr'
-    get_config().ocr_models = []
-    assert client.post(route, json={'kind': 'clip', 'start': 0, 'end': 1}).status_code == 409
+    assert client.post(
+        route,
+        json={'kind': 'frame', 'frame': forged, 'preview_token': position['preview_token']},
+    ).status_code == 409
+
+    other_source = write_av_video(tmp_path / 'other.mp4', duration=1)
+    assert client.post('/api/v1/video/import', json={'path': str(other_source)}).status_code == 200
+    other_pid = client.post('/api/v1/project/save').json()['project_id']
+    assert client.post(
+        f'/api/v1/projects/{other_pid}/selection-analyses',
+        json={'kind': 'frame', 'frame': position['frame'], 'preview_token': position['preview_token']},
+    ).status_code == 409
     assert client.get(f'/api/v1/projects/{pid}/selection-analyses').json()['total'] == 0
+    assert client.get(f'/api/v1/projects/{other_pid}/selection-analyses').json()['total'] == 0
 
 
 def test_progress_polling_reuses_verified_source_and_detects_changes(setup, monkeypatch):

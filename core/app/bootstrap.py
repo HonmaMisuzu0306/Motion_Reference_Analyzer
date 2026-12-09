@@ -10,7 +10,7 @@ from pathlib import Path
 def identity():
     return {
         "product": "mra",
-        "version": "1.10.2",
+        "version": "2.0.0",
         "protocol": 1,
         "instance_id": os.environ.get("MRA_INSTANCE_ID", "development"),
         "port": int(os.environ.get("MRA_PORT", "8000")),
@@ -28,18 +28,13 @@ def main():
     args.data_dir.mkdir(parents=True, exist_ok=True)
     os.environ["MRA_DATA_DIR"] = str(args.data_dir.resolve())
     os.environ["MRA_INSTANCE_ID"] = args.instance_id
-    # Release never inherits a mock provider or reads a working-directory .env.
-    os.environ["VISION_PROVIDER"] = "qwen3-vl"
-    os.environ["OCR_PROVIDER"] = "paddleocr"
-    os.environ["REQUIRE_LOCAL_OCR_MODELS"] = "true"
-    os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
     if args.probe:
         import av
         import cv2
         import librosa
         import numba
-        import paddle
-        from paddleocr import PaddleOCR
+
+        from video.scene_dino import _onnx_runtime_available
 
         print(
             json.dumps(
@@ -48,8 +43,7 @@ def main():
                     "opencv": cv2.__version__,
                     "librosa": librosa.__version__,
                     "numba": numba.__version__,
-                    "paddle": paddle.__version__,
-                    "ocr": PaddleOCR.__name__,
+                    "onnxruntime": _onnx_runtime_available(),
                 }
             )
         )

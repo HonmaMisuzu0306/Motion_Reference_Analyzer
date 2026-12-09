@@ -13,8 +13,6 @@ from video.metadata import read_video_metadata
 
 
 def test_pipeline_audio_library_reopen_and_exports(tmp_path, monkeypatch):
-    monkeypatch.setenv('VISION_PROVIDER', 'mock')
-    monkeypatch.setenv('OCR_PROVIDER', 'mock')
     monkeypatch.setenv('AUDIO_CACHE_DIR', str(tmp_path / 'audio-cache'))
     client = TestClient(app)
     path = write_av_video(tmp_path / 'clicks.mp4')
@@ -74,8 +72,6 @@ def test_audio_only_retry_is_cached_and_import_clears_previous_result(tmp_path, 
 
 
 def test_audio_failure_keeps_other_shot_results_and_can_retry(tmp_path, monkeypatch):
-    monkeypatch.setenv('VISION_PROVIDER', 'mock')
-    monkeypatch.setenv('OCR_PROVIDER', 'mock')
     monkeypatch.setenv('AUDIO_CACHE_DIR', str(tmp_path / 'audio-cache'))
     client = TestClient(app)
     source = write_av_video(tmp_path / 'fail.mp4')
@@ -93,7 +89,7 @@ def test_audio_failure_keeps_other_shot_results_and_can_retry(tmp_path, monkeypa
     assert status['audio']['status'] == 'error'
     assert status['progress']['stages']['audio_analysis']['status'] == 'error'
     shots = client.get('/api/v1/shots').json()['shots']
-    assert shots[1]['observations'] and shots[1]['ae_recipe']
+    assert shots[1]['frames']
     assert 'rhythm' not in shots[1] and 'timing' not in shots[1]['ae_recipe']
     monkeypatch.setattr('audio.analyzer.decode_audio', original)
     assert client.post('/api/v1/video/analyze-audio').json()['audio']['status'] == 'ok'
@@ -164,7 +160,7 @@ def test_schema3_migration_preserves_shot_ids_and_manual_tags():
     assert reopened.get_shot(shot.id).observations['subject_type'] == 'character'
     assert not hasattr(reopened.get_shot(shot.id), 'rhythm')
     assert reopened.get_project(pid).audio == {}
-    assert reopened._conn.execute('PRAGMA user_version').fetchone()[0] == 6
+    assert reopened._conn.execute('PRAGMA user_version').fetchone()[0] == 8
     assert reopened._conn.execute('PRAGMA foreign_key_check').fetchall() == []
     assert get_db_path().exists()
 
@@ -172,8 +168,6 @@ def test_schema3_migration_preserves_shot_ids_and_manual_tags():
 def test_historical_rhythm_columns_are_ignored_and_audio_can_retry_on_an_old_project(tmp_path, monkeypatch):
     from schemas import VideoInfo
 
-    monkeypatch.setenv('VISION_PROVIDER', 'mock')
-    monkeypatch.setenv('OCR_PROVIDER', 'mock')
     source = write_av_video(tmp_path / 'legacy-shifted.mp4', origin=10)
     legacy = Project(project_name='legacy-shifted', video_path=str(source),
                      video=VideoInfo(**read_video_metadata(source)), analysis_status='done',

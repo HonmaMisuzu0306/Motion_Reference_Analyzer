@@ -2,6 +2,15 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type P
 import type { AudioAnalysis, PanelReplacement, SceneTransition, SelectionMarker } from '../services/api';
 import type { SeekRequest } from '../workbench/PreviewPanel';
 import { AudioStrip, clockTime, PanelStrip, RecordLanes, RulerTicks, SceneStrip, TransitionStrip, type TimelineScene } from './TimelineTracks';
+import {
+  canMergeScene,
+  canSplitAt,
+  clampCutTime,
+  findSceneIndexAt,
+  mergeSceneWithNext,
+  moveCut,
+  splitCutAt,
+} from './cutEditing';
 import './timeline.css';
 
 type TimeRange = { start: number; end: number };
@@ -17,10 +26,17 @@ export interface RangeTimelineProps {
   onPickTransition?: (event: SceneTransition) => void;
   activePanel?: string;
   onPickPanel?: (event: PanelReplacement) => void;
+  onEditCuts?: (cuts: number[]) => void;
+  cutEditing?: boolean;
+  canUndoCut?: boolean;
+  canRedoCut?: boolean;
+  onUndoCut?: () => void;
+  onRedoCut?: () => void;
+  cutNotice?: string;
 }
 
 type View = { start: number; span: number };
-type Gesture = 'scrub' | 'scene' | 'range' | 'start' | 'end' | 'move' | 'pan' | 'overview';
+type Gesture = 'scrub' | 'scene' | 'range' | 'start' | 'end' | 'move' | 'pan' | 'overview' | 'cut';
 interface Drag {
   kind: Gesture;
   id: number;
@@ -29,6 +45,7 @@ interface Drag {
   time: number;
   view: View;
   range: TimeRange;
+  cutIndex?: number;
   lastSeek?: number;
 }
 
@@ -59,7 +76,8 @@ function keyboardTime(event: KeyboardEvent, time: number, step: number, min: num
 
 export function SelectionTimeline({duration, range, scenes = noScenes, records = noRecords, playhead, fps,
   seekRequest, selectedScene, audio, disabled, onRangeChange, onPickScene, onSeek, onOpenRecord, onPickTransition,
-  activePanel, onPickPanel}: RangeTimelineProps & {
+  activePanel, onPickPanel, onEditCuts, cutEditing = false, canUndoCut = false, canRedoCut = false,
+  onUndoCut, onRedoCut, cutNotice}: RangeTimelineProps & {
   playhead: number; fps?: number; seekRequest?: SeekRequest; selectedScene?: TimeRange | null; audio?: AudioAnalysis; disabled: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null), ruler = useRef<HTMLDivElement>(null);
@@ -70,6 +88,7 @@ export function SelectionTimeline({duration, range, scenes = noScenes, records =
     .sort((a, b) => a.start - b.start || a.region[0] - b.region[0] || a.region[1] - b.region[1] || a.end - b.end), [scenes]);
   const [width, setWidth] = useState(800);
   const [draft, setDraft] = useState<TimeRange | null>(null), [scrub, setScrub] = useState<number | null>(null);
+  const [draftCut, setDraftCut] = useState<{ index: number; time: number } | null>(null);
   const span = Math.min(duration, view?.span ?? duration);
   const start = clamp(view?.start ?? 0, 0, duration - span), end = start + span;
   const frame = fps && Number.isFinite(fps) && fps > 0 ? 1 / fps : 1 / 30;
@@ -79,6 +98,13 @@ export function SelectionTimeline({duration, range, scenes = noScenes, records =
   const inView = (time: number) => time >= start && time <= end && span > 0;
   const percent = (time: number) => span > 0 ? clamp((time - start) / span * 100, 0, 100) : 0;
   const rangeVisible = shown.end > shown.start && shown.start < end && shown.end > start;
+  const cutControlsDisabled = disabled || cutEditing || !onEditCuts;
+  const splitTarget = useMemo(() => canSplitAt(scenes, head, frame), [scenes, head, frame]);
+  const activeSceneIndex = useMemo(
+    () => findSceneIndexAt(scenes, head, selectedScene),
+    [scenes, head, selectedScene],
+  );
+  const mergeAvailable = canMergeScene(scenes, activeSceneIndex);
 
   useEffect(() => {
     const element = ruler.current;
@@ -103,11 +129,12 @@ export function SelectionTimeline({duration, range, scenes = noScenes, records =
     setView(current => reveal(current, seekRequest.time, duration));
   }, [seekRequest?.sequence, seekRequest?.time, duration]);
   useEffect(() => {
-    if (disabled && drag.current && ['scene', 'range', 'start', 'end', 'move'].includes(drag.current.kind)) {
+    if ((disabled || cutEditing) && drag.current && ['scene', 'range', 'start', 'end', 'move', 'cut'].includes(drag.current.kind)) {
       drag.current = null;
       setDraft(null);
+      setDraftCut(null);
     }
-  }, [disabled]);
+  }, [disabled, cutEditing]);
 
   function positionView(left: number, length: number, follow: boolean) {
     followPlayback.current = follow;
@@ -193,6 +220,7 @@ export function SelectionTimeline({duration, range, scenes = noScenes, records =
     drag.current = null;
     setDraft(null);
     setScrub(null);
+    setDraftCut(null);
   }
   function updateDrag(event: PointerEvent, finish: boolean) {
     const origin = drag.current;
@@ -210,6 +238,23 @@ export function SelectionTimeline({duration, range, scenes = noScenes, records =
       case 'overview':
         positionView(fraction * duration - origin.time, origin.view.span, false);
         break;
+      case 'cut': {
+        const cutIndex = origin.cutIndex;
+        if (cutIndex == null || !onEditCuts) break;
+        const clamped = clampCutTime(scenes, cutIndex, time, duration, frame);
+        if (clamped === null) break;
+        if (finish) {
+          const next = moveCut(scenes, cutIndex, clamped, duration, frame);
+          if (next) onEditCuts(next);
+        } else {
+          setDraftCut({ index: cutIndex, time: clamped });
+          if (origin.lastSeek !== clamped) {
+            origin.lastSeek = clamped;
+            onSeek?.(clamped);
+          }
+        }
+        break;
+      }
       case 'start': case 'end': case 'move': {
         const delta = (event.clientX - origin.x) / origin.rect.width * origin.view.span;
         if (delta === 0) { setDraft(null); break; }
@@ -240,7 +285,7 @@ export function SelectionTimeline({duration, range, scenes = noScenes, records =
     if (lane.dataset.timeLane === 'panel' && event.button === 0) return;
     const control = event.target.closest<HTMLElement>('[data-drag]');
     const kind = event.button === 1 ? 'pan' : (control?.dataset.drag ?? lane.dataset.timeLane) as Gesture;
-    if ((kind === 'scrub' && !onSeek) || (disabled && !['pan', 'overview', 'scrub'].includes(kind))) return;
+    if ((kind === 'scrub' && !onSeek) || (kind === 'cut' && cutControlsDisabled) || (disabled && !['pan', 'overview', 'scrub'].includes(kind))) return;
     const rect = lane.getBoundingClientRect();
     if (!rect.width) return;
     event.preventDefault();
@@ -251,7 +296,8 @@ export function SelectionTimeline({duration, range, scenes = noScenes, records =
       const grab = fraction * duration - start;
       time = grab >= 0 && grab <= span ? grab : span / 2;
     }
-    drag.current = {kind, id: event.pointerId, rect, x: event.clientX, time, view: {start, span}, range};
+    const cutIndex = kind === 'cut' && control?.dataset.cutIndex != null ? Number(control.dataset.cutIndex) : undefined;
+    drag.current = {kind, id: event.pointerId, rect, x: event.clientX, time, view: {start, span}, range, cutIndex};
     lane.setPointerCapture?.(event.pointerId);
     if (kind === 'scrub' || kind === 'overview') updateDrag(event, false);
   }
@@ -261,9 +307,58 @@ export function SelectionTimeline({duration, range, scenes = noScenes, records =
     onPointerDown={pointerDown} onPointerMove={event => updateDrag(event, false)} onPointerUp={event => updateDrag(event, true)}
     onPointerCancel={endDrag} onLostPointerCapture={endDrag}>
     <div className="timeline-toolbar">
-      <span className="timeline-time tc" title="源视频播放头时间">{clockTime(head)}</span>
+      <span className="timeline-time tc" title="源视频播放头时间">{clockTime(draftCut ? draftCut.time : head)}</span>
       <span className="timeline-window mono" title="当前显示的源视频时间段">{clockTime(start)} – {clockTime(end)}</span>
-      <span className="timeline-help" id={helpId}>滚轮缩放 · 中键平移 · 镜头轨拖选</span>
+      {onEditCuts && (
+        <div className="timeline-cut-actions" role="group" aria-label="切点编辑">
+          <button
+            type="button"
+            disabled={cutControlsDisabled || !splitTarget}
+            title={splitTarget ? `在 ${clockTime(splitTarget.cutTime)} 拆分镜头` : '将播放头移到镜头内部后可拆分'}
+            onClick={() => {
+              const next = splitCutAt(scenes, head, frame);
+              if (next) onEditCuts(next);
+            }}
+          >
+            拆分镜头
+          </button>
+          <button
+            type="button"
+            disabled={cutControlsDisabled || !mergeAvailable}
+            title={mergeAvailable ? '将当前镜头与下一个镜头合并' : '选中的是最后一个镜头，无法向后合并'}
+            onClick={() => {
+              const next = mergeSceneWithNext(scenes, activeSceneIndex);
+              if (next) onEditCuts(next);
+            }}
+          >
+            合并下镜
+          </button>
+          <button
+            type="button"
+            disabled={cutControlsDisabled || !canUndoCut}
+            title="撤销上次切点修改 (Ctrl+Z)"
+            onClick={() => onUndoCut?.()}
+          >
+            撤销
+          </button>
+          <button
+            type="button"
+            disabled={cutControlsDisabled || !canRedoCut}
+            title="重做切点修改 (Ctrl+Y)"
+            onClick={() => onRedoCut?.()}
+          >
+            重做
+          </button>
+          {(cutEditing || cutNotice) && (
+            <span className="timeline-cut-status" role="status">
+              {cutEditing ? '正在更新受影响的镜头…' : cutNotice}
+            </span>
+          )}
+        </div>
+      )}
+      <span className="timeline-help" id={helpId}>
+        {onEditCuts ? '滚轮缩放 · 中键平移 · 拖动切点微调' : '滚轮缩放 · 中键平移 · 镜头轨拖选'}
+      </span>
       <div className="timeline-zoom">
         <button type="button" aria-label="缩小时间轴" title="缩小时间轴" disabled={span >= duration} onClick={() => zoom(2, zoomAnchor)}>−</button>
         <button type="button" aria-label="放大时间轴" title="放大时间轴" disabled={span <= minSpan} onClick={() => zoom(.5, zoomAnchor)}>＋</button>
@@ -307,6 +402,42 @@ export function SelectionTimeline({duration, range, scenes = noScenes, records =
           {selectedScene && selectedScene.end > start && selectedScene.start < end && <span className="timeline-selected-scene"
             style={{left: percent(selectedScene.start) + '%', width: percent(selectedScene.end) - percent(selectedScene.start) + '%'}}/>}
           <SceneStrip scenes={scenes} start={start} end={end} width={width}/>
+          {onEditCuts && scenes.slice(0, -1).map((scene, cutIndex) => {
+            const cutTime = scene.end;
+            if (!inView(cutTime)) return null;
+            const leftBound = (cutIndex === 0 ? 0 : scenes[cutIndex].start) + Math.max(0.02, frame);
+            const rightBound = (cutIndex === scenes.length - 2 ? duration : scenes[cutIndex + 1].end) - Math.max(0.02, frame);
+            const isDragging = draftCut?.index === cutIndex;
+            return (
+              <div
+                key={`cut-${cutIndex}-${cutTime}`}
+                data-drag="cut"
+                data-cut-index={cutIndex}
+                className={`timeline-cut-handle${isDragging ? ' dragging' : ''}`}
+                role="slider"
+                aria-label={`调整切点 ${cutIndex + 1}`}
+                aria-disabled={cutControlsDisabled}
+                aria-valuemin={leftBound}
+                aria-valuemax={rightBound}
+                aria-valuenow={isDragging ? draftCut.time : cutTime}
+                aria-valuetext={clockTime(isDragging ? draftCut.time : cutTime)}
+                tabIndex={cutControlsDisabled ? -1 : 0}
+                title={`拖动调整切点 ${cutIndex + 1} (${clockTime(cutTime)})，方向键逐帧微调`}
+                style={{ left: `${percent(cutTime)}%` }}
+                onKeyDown={event => {
+                  if (cutControlsDisabled) return;
+                  const nextTime = keyboardTime(event, cutTime, frame, leftBound, rightBound);
+                  if (nextTime !== null) {
+                    const nextCuts = moveCut(scenes, cutIndex, nextTime, duration, frame);
+                    if (nextCuts) onEditCuts(nextCuts);
+                  }
+                }}
+              />
+            );
+          })}
+          {draftCut && inView(draftCut.time) && (
+            <span className="timeline-cut-preview" style={{ left: `${percent(draftCut.time)}%` }} aria-hidden="true" />
+          )}
         </div>
       </div>
       {scenes.some(scene => scene.transition_in) && <div className="timeline-row"><span className="timeline-label">转场</span>

@@ -12,19 +12,16 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from app import api
 from app.api import reset_project_state
 from app.config import reset_config
 from app.main import app
 from app.progress import AnalysisProgressTracker
 from schemas.shot import Project
-from vision.mock import MockVisionProvider
 
 
 @pytest.fixture(autouse=True)
-def _reset_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    monkeypatch.setenv("VISION_PROVIDER", "mock")
-    monkeypatch.setenv("VISION_CACHE_DIR", str(tmp_path / "vision_cache"))
-    monkeypatch.setenv("CV_CACHE_DIR", str(tmp_path / "cv_cache"))
+def _reset_state():
     reset_config()
     reset_project_state()
     yield
@@ -82,14 +79,14 @@ def test_eta_uses_current_stage_and_waits_for_three_samples(monkeypatch):
     tracker = AnalysisProgressTracker(project)
     tracker.start_analysis()
     now[0] = 600.0
-    tracker.start_stage('vision_analysis', '视觉分析')
+    tracker.start_stage('cv_analysis', '运镜测量')
     for index in range(1, 4):
         now[0] += 10
-        tracker.shot_complete('vision_analysis', index, 10, '')
+        tracker.shot_complete('cv_analysis', index, 10, '')
         if index < 3:
             assert project.progress.eta_seconds is None
     assert project.progress.eta_seconds == pytest.approx(70.0)
-    tracker.start_stage('cv_analysis', '运动分析')
+    tracker.start_stage('recipe_generation', '运镜参考')
     assert project.progress.eta_seconds is None
 
 
@@ -100,18 +97,18 @@ def test_progress_counts_failed_shots_once_in_eta_and_fraction(monkeypatch):
     project = Project()
     tracker = AnalysisProgressTracker(project)
     tracker.start_analysis()
-    tracker.start_stage('vision_analysis', '视觉分析')
+    tracker.start_stage('cv_analysis', '运镜测量')
     now[0] = 10
-    tracker.shot_failed('vision_analysis', 1, 5, 'timeout')
+    tracker.shot_failed('cv_analysis', 1, 5, 'timeout')
     now[0] = 20
-    tracker.shot_complete('vision_analysis', 2, 5, '')
+    tracker.shot_complete('cv_analysis', 2, 5, '')
     now[0] = 30
-    tracker.shot_failed('vision_analysis', 3, 5, 'timeout')
-    stage = project.progress.stages['vision_analysis']
+    tracker.shot_failed('cv_analysis', 3, 5, 'timeout')
+    stage = project.progress.stages['cv_analysis']
     assert (stage.completed, stage.failed) == (1, 2)
     assert stage.progress == pytest.approx(.6)
     assert project.progress.eta_seconds == pytest.approx(20.0)
-    tracker.complete_stage('vision_analysis')
+    tracker.complete_stage('cv_analysis')
     assert project.progress.eta_seconds is None
 
 
@@ -135,9 +132,9 @@ def test_progress_scene_detect_completed(client: TestClient, tmp_path: Path):
 
     assert stages["scene_detect"]["status"] == "completed"
     assert stages["extract_frames"]["status"] == "completed"
-    assert stages["vision_analysis"]["status"] == "completed"
-    assert stages["cv_analysis"]["status"] == "completed"
-    assert stages["recipe_generation"]["status"] == "completed"
+    assert stages["vision_analysis"]["status"] == "skipped"
+    assert stages["cv_analysis"]["status"] == "skipped"
+    assert stages["recipe_generation"]["status"] == "skipped"
     assert stages["saving"]["status"] == "completed"
 
 
@@ -193,14 +190,10 @@ def test_progress_completed_with_warnings(
     video = _create_multi_shot_video(tmp_path / "progress_warning.mp4")
     client.post("/api/v1/video/import", json={"path": str(video)})
 
-    original_analyze = MockVisionProvider.analyze_shot
+    def _failing_audio(*args, **kwargs):
+        raise RuntimeError("模拟音频解码失败")
 
-    def _failing_analyze(self, images, context):
-        if context.shot_id == "shot_002":
-            raise RuntimeError("模拟 Vision 失败")
-        return original_analyze(self, images, context)
-
-    monkeypatch.setattr(MockVisionProvider, "analyze_shot", _failing_analyze)
+    monkeypatch.setattr(api, "analyze_audio", _failing_audio)
 
     response = client.post("/api/v1/video/analyze")
     assert response.status_code == 200
@@ -211,32 +204,6 @@ def test_progress_completed_with_warnings(
     assert progress["status"] == "completed_with_warnings"
     assert progress["overall_progress"] == 1.0
 
-    vision_stage = progress["stages"]["vision_analysis"]
-    assert vision_stage["status"] == "completed"
-    assert vision_stage["failed"] == 1
-    assert vision_stage["completed"] >= 2
-
-    shots = client.get("/api/v1/shots").json()["shots"]
-    shot_002 = next((s for s in shots if s["shot_id"] == "shot_002"), None)
-    assert shot_002 is not None
-    assert "Vision 失败" in shot_002["analysis_error"]
-
-
-def test_recipe_failure_does_not_count_as_an_extra_completed_shot(client, tmp_path, monkeypatch):
-    from app import api
-
-    video = _create_multi_shot_video(tmp_path / 'recipe_warning.mp4')
-    client.post('/api/v1/video/import', json={'path': str(video)})
-    original = api.generate_ae_recipe
-
-    def fail_first(shot):
-        if shot['shot_id'] == 'shot_001':
-            raise RuntimeError('recipe failure')
-        return original(shot)
-
-    monkeypatch.setattr(api, 'generate_ae_recipe', fail_first)
-    assert client.post('/api/v1/video/analyze').status_code == 200
-    status = client.get('/api/v1/project/status').json()
-    stage = status['progress']['stages']['recipe_generation']
-    assert status['status'] == 'completed_with_warnings'
-    assert (stage['completed'], stage['failed'], stage['total']) == (2, 1, 3)
+    audio_stage = progress["stages"]["audio_analysis"]
+    assert audio_stage["status"] == "error"
+    assert audio_stage["failed"] == 1

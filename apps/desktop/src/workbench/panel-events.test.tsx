@@ -18,9 +18,15 @@ const events: PanelReplacement[] = [
   {type:'panel_replacement',start:8.08,end:8.16,region:[.05,.2,.24,.4]},
 ];
 const scene = {shot_id:'S1',start:0,end:80,duration:80,panel_events:events};
-const shot:Shot = {shot_id:'S1',time:{start:0,end:80,duration:80},frames:[],provider_versions:{panel_events:events},
-  observations:{},motion:{},measured_motion:{},motion_summary:{},typography:{},visual_effects:[],
-  ae_hypothesis:{},ae_recipe:{},text_regions:[],typography_tracks:[]};
+const shot: Shot = {
+  shot_id: "S1",
+  time: { start: 0, end: 80, duration: 80 },
+  frames: [],
+  provider_versions: { panel_events: events },
+  measured_motion: {},
+  motion_summary: {},
+  ae_recipe: {},
+};
 
 function props(){
   return {video, source:'panels',shots:[] as Shot[],selected:null,busy:false,onSelect:vi.fn(),onAnalyze:vi.fn(),detail:()=>null,
@@ -48,7 +54,7 @@ it.each(['browse','analyzed'])('从 %s 给同镜同刻及紧邻的三个画框�
   await user.keyboard('{Enter}');
   expect((screen.getByLabelText('出点（秒）') as HTMLInputElement).value).toBe('8.04');
   expect(within(screen.getByRole('region',{name:'换画详情'})).getByText(/右侧/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button',{name:'分析片段'}));
+  fireEvent.click(screen.getByRole('button',{name:'保存切片'}));
   await waitFor(()=>expect(work.onSelectionSubmit).toHaveBeenCalledWith({kind:'clip',start:8,end:8.04}));
   fireEvent.click(buttons[2]);
   const head=Number(screen.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuenow'));

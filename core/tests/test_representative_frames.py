@@ -10,9 +10,6 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from cv.frame_sampler import sample_frames_for_cv
-from ocr.semantic import TypographySemanticAnalyzer
-from schemas.typography import TextRegion, TextTrack, TypographyAnalysis
 from selection.frames import iter_range_frames, locate_frame
 from selection.media import detect_range_scenes, sample_range_frames
 from tests.test_scene_motion import write_frames
@@ -56,7 +53,6 @@ def test_literal_fractional_start_is_exact_even_with_nonzero_source_origin(tmp_p
                         [np.full((64, 96, 3), i * 10, np.uint8) for i in range(24)], origin=origin)
     start, end = 10 / 24, 11 / 24
     assert [frame['timestamp'] for frame in sample_frames(path, start, end)] == [start]
-    assert [frame['timestamp'] for frame in sample_frames_for_cv(path, start, end, target_fps=24)] == [start]
     assert [frame.identity.actual_time for frame in iter_range_frames(path, start, end)] == [start]
     assert locate_frame(path, nextafter(start, -float('inf'))).identity.actual_time == 9 / 24
     assert locate_frame(path, start).identity.actual_time == start
@@ -245,39 +241,3 @@ def test_contact_sheet_converts_bgr_red_and_blue_to_correct_rgb(tmp_path):
     with Image.open(path) as image:
         assert image.getpixel((8, 8)) == (255, 0, 0)
         assert image.getpixel((24, 8)) == (0, 0, 255)
-
-
-def test_typography_revisit_uses_exact_pts_names_and_actual_observation_time(tmp_path):
-    path = tmp_path / 'close_pts.mp4'
-    with av.open(str(path), 'w') as output:
-        stream = output.add_stream('libx264', rate=25)
-        stream.width, stream.height, stream.pix_fmt = 96, 64, 'yuv420p'
-        stream.time_base = stream.codec_context.time_base = Fraction(1, 1_000_000)
-        stream.codec_context.max_b_frames = 0
-        for pts, color in [(0, (0, 0, 0)), (40100, (0, 0, 255)), (40200, (255, 0, 0)), (110000, (0, 0, 0))]:
-            frame = av.VideoFrame.from_ndarray(np.full((64, 96, 3), color, np.uint8), format='bgr24')
-            frame.pts, frame.time_base = pts, Fraction(1, 1_000_000)
-            for packet in stream.encode(frame):
-                output.mux(packet)
-        for packet in stream.encode():
-            output.mux(packet)
-    times = decoded_times(path)
-    calls = []
-
-    class Provider:
-        def get_model_info(self):
-            return {'model': 'test'}
-
-        def analyze_text_region(self, image_path, bbox, text, context):
-            with Image.open(image_path) as image:
-                calls.append((image_path, image.getpixel((48, 32)), context))
-            return TypographyAnalysis(confidence=.9)
-
-    tracks = [TextTrack(track_id=str(i), average_confidence=.9, start_time=0,
-                        regions=[TextRegion(frame_timestamp=timestamp, confidence=.9, text='test')])
-              for i, timestamp in enumerate(times[1:3])]
-    TypographySemanticAnalyzer(Provider()).analyze_tracks(tracks, tmp_path / 'representative.jpg', 'shot', path)
-    assert len(calls) == 2 and calls[0][0] != calls[1][0]
-    assert calls[0][1][0] > 220 and calls[0][1][2] < 30
-    assert calls[1][1][2] > 220 and calls[1][1][0] < 30
-    assert [call[2]['timestamp'] for call in calls] == times[1:3]

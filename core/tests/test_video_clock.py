@@ -1,9 +1,8 @@
-"""Audio/cuts/representative/CV/OCR frames must share a video-relative clock."""
+"""Audio/cuts/representative/CV frames must share a video-relative clock."""
 import pytest
 
 from audio.analyzer import analyze_audio
-from cv.frame_sampler import sample_frames_for_cv
-from ocr.frames import sample_ocr_frames
+from selection.frames import iter_range_frames
 from tests.test_audio import write_av_video
 from video.decoder import extract_frame
 from video.frame_sampler import sample_frames
@@ -22,11 +21,12 @@ def test_nonzero_media_origin_keeps_cuts_frames_and_beats_aligned(tmp_path):
     assert min(abs(time - 2.5) for time in audio.beat_times) < .08
     # Relative second shot is bright. Seeking raw2s instead of raw12s picks dark first frame.
     representative = sample_frames(source, 2, 4)
-    cv = sample_frames_for_cv(source, 2, 3.9)
-    ocr = sample_ocr_frames(source, 2, 4)
-    assert representative and cv and ocr
-    assert all(frame['image'].mean() > 200 for frame in representative + cv + ocr)
-    assert all(2 <= frame['timestamp'] <= 4 for frame in representative + cv + ocr)
+    ranged = list(iter_range_frames(source, 2, 3.9))
+    assert representative and ranged
+    assert all(frame['image'].mean() > 200 for frame in representative)
+    assert all(frame.image.mean() > 200 for frame in ranged)
+    assert all(2 <= frame['timestamp'] <= 4 for frame in representative)
+    assert all(2 <= frame.identity.actual_time <= 4 for frame in ranged)
     assert extract_frame(source, 2.5).mean() > 200
 
 

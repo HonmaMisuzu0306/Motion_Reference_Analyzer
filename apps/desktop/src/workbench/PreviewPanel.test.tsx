@@ -106,3 +106,52 @@ it('原生播放器手动定位优先于此前排队的时间轴落点',()=>{
  expect(video.currentTime).toBe(8);
  pause.mockRestore();
 });
+
+it('支持变速播放、单帧步进与循环播放回跳', () => {
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  const onTimeChange = vi.fn();
+  const ref = createRef<PreviewHandle>();
+  const view = render(
+    <PreviewPanel
+      ref={ref}
+      source="video"
+      fps={24}
+      seekRequest={{ time: 2, sequence: 1 }}
+      onTimeChange={onTimeChange}
+      loopRange={{ start: 2, end: 4 }}
+    />,
+  );
+  const video = view.container.querySelector('video')!;
+  Object.defineProperty(video, 'readyState', { value: 4, configurable: true });
+  Object.defineProperty(video, 'duration', { value: 10, configurable: true });
+  fireEvent.loadedMetadata(video);
+
+  // Playback rate toggle
+  fireEvent.click(view.getByRole('button', { name: '0.5x' }));
+  expect(video.playbackRate).toBe(0.5);
+  fireEvent.click(view.getByRole('button', { name: '0.25x' }));
+  expect(video.playbackRate).toBe(0.25);
+
+  // Frame stepping
+  video.currentTime = 2;
+  fireEvent.click(view.getByRole('button', { name: '下一帧' }));
+  expect(video.currentTime).toBeCloseTo(2 + 1 / 24, 5);
+  fireEvent.click(view.getByRole('button', { name: '上一帧' }));
+  expect(video.currentTime).toBeCloseTo(2, 5);
+
+  // Loop playback jumps back to start when hitting end during playback
+  const loopButton = view.getByRole('button', { name: '循环播放' });
+  fireEvent.click(loopButton);
+  expect(loopButton.getAttribute('aria-pressed')).toBe('true');
+  expect(loopButton.textContent).toContain('循环中');
+
+  fireEvent.play(video);
+  video.currentTime = 4.05;
+  fireEvent.timeUpdate(video);
+  expect(video.currentTime).toBe(2);
+  expect(play).toHaveBeenCalled();
+
+  pause.mockRestore();
+  play.mockRestore();
+});

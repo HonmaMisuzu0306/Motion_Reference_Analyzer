@@ -3,8 +3,7 @@ import pytest
 
 from db import ReferenceLibrary
 from db.paths import video_hash
-from schemas import Project, Shot, VideoInfo
-from tests.test_motion_curves import measured_shot
+from schemas import Project, Shot, TimeRange, VideoInfo
 
 
 def verified_project(tmp_path, name='verified'):
@@ -13,7 +12,7 @@ def verified_project(tmp_path, name='verified'):
     return Project(
         project_name=name, video_path=str(source), source_hash=video_hash(source),
         video=VideoInfo(filename=source.name, duration=14, width=100, height=100, fps=24, codec='h264'),
-        shots=[Shot.model_validate(measured_shot([0, .1, 0], [12.1, 12.5, 13.5]))],
+        shots=[Shot(shot_id='shot_001', time=TimeRange(start=12.0, end=14.0, duration=2.0))],
     ), source
 
 

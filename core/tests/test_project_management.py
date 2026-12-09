@@ -91,26 +91,22 @@ def test_project_mutations_reject_busy_and_invalid_name(tmp_path):
         assert client.put("/api/v1/settings", json={}).status_code == 409
 
 
-def test_basic_analysis_omits_models_and_marks_stages(tmp_path, monkeypatch):
+def test_basic_analysis_marks_removed_stages_skipped(tmp_path):
     client = TestClient(app)
     source = write_av_video(tmp_path / "basic.mp4", duration=1)
-    monkeypatch.setattr(
-        api,
-        "create_vision_provider",
-        lambda *a: (_ for _ in ()).throw(AssertionError("must not call")),
-    )
     client.post("/api/v1/video/import", json={"path": str(source)})
     response = client.post("/api/v1/video/analyze", json={"mode": "basic"})
     assert response.status_code == 200, response.text
     progress = client.get("/api/v1/project/status").json()["progress"]
-    assert progress["stages"]["vision_analysis"]["status"] == "skipped"
-    assert api._project_state.shots[0].provider_versions["vision"]["provider"] == "disabled"
+    assert progress["stages"]["cv_analysis"]["status"] == "skipped"
+    assert progress["stages"]["recipe_generation"]["status"] == "skipped"
+    assert "cv" not in api._project_state.shots[0].provider_versions
     pid = client.post("/api/v1/project/save").json()["project_id"]
     client.post(f"/api/v1/library/projects/{pid}/load")
-    assert api._project_state.shots[0].provider_versions["ocr"]["provider"] == "disabled"
+    assert api._project_state.shots[0].frames
     report = client.post("/api/v1/export/markdown").json()["markdown"]
-    assert "基础分析已省略" in report
-    assert "文字 (Vision): 无" not in report
+    assert "起止时间" in report
+    assert "运动 (AI)" not in report
 
 
 def test_save_missing_source_keeps_project_and_manual_tags(tmp_path):

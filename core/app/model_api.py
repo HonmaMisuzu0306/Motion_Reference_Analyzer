@@ -1,17 +1,17 @@
-import importlib.util
-
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from app.settings import SettingsStore
-from models.catalog import recommendations
-from models.ocr_paths import discover_ocr_models, validate_ocr_models
-from models.ollama import OllamaInspector
+from video.scene_dino import inspect_dino_status
 
 router = APIRouter()
 
 
-@router.get("/models/recommendations")
-def catalog():
+@router.get("/models/status")
+def status():
+    try:
+        settings = SettingsStore().load()
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     ram = None
     try:
         import psutil
@@ -20,23 +20,6 @@ def catalog():
     except ImportError:
         pass
     return {
-        "recommendations": recommendations(),
+        "dino": inspect_dino_status(settings.dino_model_path),
         "hardware": {"ram_bytes": ram, "gpu_name": None, "vram_bytes": None},
-        "ollama_download_url": "https://ollama.com/download/windows",
     }
-
-
-@router.get("/models/status")
-def status():
-    settings = SettingsStore().load()
-    ocr = validate_ocr_models(settings.ocr_models)
-    result = OllamaInspector(settings.ollama_url).inspect()
-    result["selected_model"] = settings.qwen_model_id
-    result["ocr"] = {
-        "engine_installed": importlib.util.find_spec("paddleocr") is not None,
-        "available": ocr.available,
-        "configured": bool(settings.ocr_models),
-        "discovered_models": discover_ocr_models(),
-        "errors": ocr.errors,
-    }
-    return result

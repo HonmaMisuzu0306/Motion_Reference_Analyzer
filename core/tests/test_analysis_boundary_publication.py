@@ -13,10 +13,9 @@ from fastapi.testclient import TestClient
 from app import api
 from app.config import reset_config
 from app.main import app
-from cv.frame_sampler import sample_frames_for_cv
-from schemas.measured_motion import MeasuredMotion
+from schemas.audio import AudioAnalysis
+from selection.frames import iter_range_frames
 from selection.media import detect_range_scenes
-from tests.test_motion_curves import measured_shot
 from video.scene_detect import detect_scenes
 
 
@@ -42,14 +41,14 @@ def write_cut_video(path, *, fps, cut_frame, origin):
 @pytest.mark.parametrize('pipeline', ['full', 'selection'])
 @pytest.mark.parametrize('fps,cut_frame', [(24, 10), (30, 11)])
 @pytest.mark.parametrize('origin', [0, 10])
-def test_cv_frame_ownership_matches_exact_cut_in_both_pipelines(tmp_path, pipeline, fps, cut_frame, origin):
+def test_frame_ownership_matches_exact_cut_in_both_pipelines(tmp_path, pipeline, fps, cut_frame, origin):
     path = write_cut_video(tmp_path / 'cut.mp4', fps=fps, cut_frame=cut_frame, origin=origin)
     ranges = (detect_scenes(path) if pipeline == 'full' else
               [item.model_dump() for item in detect_range_scenes(path, 0, 36 / fps)])
     assert len(ranges) == 2
-    before = sample_frames_for_cv(path, ranges[0]['start'], ranges[0]['end'], target_fps=fps)
-    after = sample_frames_for_cv(path, ranges[1]['start'], ranges[1]['end'], target_fps=fps)
-    assert (before[-1]['timestamp'], after[0]['timestamp']) == pytest.approx(
+    before = list(iter_range_frames(path, ranges[0]['start'], ranges[0]['end']))
+    after = list(iter_range_frames(path, ranges[1]['start'], ranges[1]['end']))
+    assert (before[-1].identity.actual_time, after[0].identity.actual_time) == pytest.approx(
         ((cut_frame - 1) / fps, cut_frame / fps), abs=1e-9), ranges
     assert len(before) == cut_frame and len(after) == 36 - cut_frame
     assert ranges[0]['end'] == pytest.approx(cut_frame / fps, abs=1e-9)
@@ -58,26 +57,21 @@ def test_cv_frame_ownership_matches_exact_cut_in_both_pipelines(tmp_path, pipeli
 
 @pytest.fixture
 def rejected_source_run(tmp_path, monkeypatch, sample_video):
-    monkeypatch.setenv('VISION_PROVIDER', 'mock')
-    monkeypatch.setenv('OCR_PROVIDER', 'mock')
     monkeypatch.setenv('AUTO_SAVE_TO_LIBRARY', 'false')
     reset_config()
     source = tmp_path / 'source.mp4'
     source.write_bytes(sample_video.read_bytes())
-    measured = measured_shot([0, .1, 0], [0, .5, .9], start=0, end=1)['measured_motion']
-    measured.update(frame_width=320, frame_height=240)
-    for point in measured['trajectory']:
-        dx = point['translation_x_ratio'] * 320
-        point.update(translation_x_px=dx, matrix=((1, 0, dx), (0, 1, 0)))
-    evidence = MeasuredMotion.model_validate(measured)
 
-    def replace_after_decoding(*args, **kwargs):
+    def replace_after_decoding(video_path, force=False, *, project=None):
         source.write_bytes(b'replaced during analysis')
-        return evidence
+        result = AudioAnalysis(status='no_audio', message='视频无音轨')
+        if project is not None:
+            project.audio = result
+        return result
 
     monkeypatch.setattr(api, 'detect_scenes', lambda _: [
         {'shot_id': 'unverified_shot', 'start': 0, 'end': 1, 'duration': 1}])
-    monkeypatch.setattr(api, 'analyze_shot_motion', replace_after_decoding)
+    monkeypatch.setattr(api, '_analyze_project_audio', replace_after_decoding)
     with TestClient(app) as client:
         assert client.post('/api/v1/video/import', json={'path': str(source)}).status_code == 200
         assert client.get('/api/v1/shots').json()['shots'] == []
@@ -91,12 +85,6 @@ def test_rejected_source_run_does_not_publish_new_shots(rejected_source_run):
     client = rejected_source_run
     assert client.get('/api/v1/shots').json()['shots'] == []
     assert client.get('/api/v1/shots/unverified_shot').status_code in (404, 409)
-
-
-def test_rejected_source_run_cannot_export_ae(rejected_source_run):
-    response = rejected_source_run.post('/api/v1/shots/unverified_shot/export/ae')
-    assert response.status_code in (400, 404, 409), response.text
-    assert list(api.OUTPUT_DIR.rglob('*.jsx')) == []
 
 
 def test_rejected_source_run_json_export_contains_no_unverified_analysis(rejected_source_run):
@@ -124,28 +112,15 @@ def test_rejected_source_run_cannot_save_unverified_analysis_to_library(rejected
     assert api._get_library().list_projects() == []
 
 
-def measurement_for_range(start):
-    measured = measured_shot([0, .1, 0], [start, start + .5, start + .9],
-                             start=start, end=start + 1)['measured_motion']
-    measured.update(frame_width=320, frame_height=240)
-    for point in measured['trajectory']:
-        dx = point['translation_x_ratio'] * 320
-        point.update(translation_x_px=dx, matrix=((1, 0, dx), (0, 1, 0)))
-    return MeasuredMotion.model_validate(measured)
-
-
 @pytest.mark.parametrize('replace_source', [False, True])
 def test_analysis_publishes_one_verified_snapshot_and_preserves_previous_assets(
         tmp_path, monkeypatch, sample_video, replace_source):
-    monkeypatch.setenv('VISION_PROVIDER', 'mock')
-    monkeypatch.setenv('OCR_PROVIDER', 'mock')
     monkeypatch.setenv('AUTO_SAVE_TO_LIBRARY', 'false')
     reset_config()
     source = tmp_path / 'source.mp4'
     source.write_bytes(sample_video.read_bytes())
     monkeypatch.setattr(api, 'detect_scenes', lambda _: [
         {'shot_id': 'verified_shot', 'start': 0, 'end': 1, 'duration': 1}])
-    monkeypatch.setattr(api, 'analyze_shot_motion', lambda *args, **kwargs: measurement_for_range(0))
     with TestClient(app) as client:
         assert client.post('/api/v1/video/import', json={'path': str(source)}).status_code == 200
         first = client.post('/api/v1/video/analyze', json={'mode': 'basic'})
@@ -159,18 +134,25 @@ def test_analysis_publishes_one_verified_snapshot_and_preserves_previous_assets(
         original_image = image.read_bytes()
         entered, release = Event(), Event()
 
-        def blocked_motion(*args, **kwargs):
+        def blocked_audio(video_path, force=False, *, project=None):
             entered.set()
             assert release.wait(10)
             if replace_source:
                 source.write_bytes(b'replaced during reanalysis')
-            return measurement_for_range(1)
+            result = AudioAnalysis(status='no_audio', message='视频无音轨')
+            if project is not None:
+                project.audio = result
+            return result
 
         monkeypatch.setattr(api, 'detect_scenes', lambda _: [
             {'shot_id': 'new_shot', 'start': 1, 'end': 2, 'duration': 1}])
-        monkeypatch.setattr(api, 'analyze_shot_motion', blocked_motion)
+        monkeypatch.setattr(api, '_analyze_project_audio', blocked_audio)
         with ThreadPoolExecutor(1) as worker:
-            analysis = worker.submit(client.post, '/api/v1/video/analyze', json={'mode': 'basic'})
+            analysis = worker.submit(
+                client.post,
+                '/api/v1/video/analyze',
+                json={'mode': 'basic'},
+            )
             try:
                 assert entered.wait(5)
                 assert api._project_state is original
@@ -188,7 +170,6 @@ def test_analysis_publishes_one_verified_snapshot_and_preserves_previous_assets(
                 assert markdown.status_code == 200, markdown.text
                 text = Path(markdown.json()['path']).read_text(encoding='utf-8')
                 assert 'verified_shot' in text and 'new_shot' not in text
-                assert client.post('/api/v1/shots/verified_shot/export/ae').status_code == 409
                 assert client.post('/api/v1/library/save').status_code == 409
             finally:
                 release.set()
@@ -208,20 +189,15 @@ def test_analysis_publishes_one_verified_snapshot_and_preserves_previous_assets(
             shots = client.get('/api/v1/shots').json()['shots']
             assert [shot['shot_id'] for shot in shots] == ['new_shot']
             assert shots == result.json()['shots']
-            assert shots[0]['measured_motion']['trajectory_status'] == 'complete'
-            assert client.post('/api/v1/shots/new_shot/export/ae').status_code == 200
 
 
 def test_manual_save_cannot_bind_verified_analysis_to_replaced_source(tmp_path, monkeypatch, sample_video):
-    monkeypatch.setenv('VISION_PROVIDER', 'mock')
-    monkeypatch.setenv('OCR_PROVIDER', 'mock')
     monkeypatch.setenv('AUTO_SAVE_TO_LIBRARY', 'false')
     reset_config()
     source = tmp_path / 'source.mp4'
     source.write_bytes(sample_video.read_bytes())
     monkeypatch.setattr(api, 'detect_scenes', lambda _: [
         {'shot_id': 'verified_shot', 'start': 0, 'end': 1, 'duration': 1}])
-    monkeypatch.setattr(api, 'analyze_shot_motion', lambda *args, **kwargs: measurement_for_range(0))
     with TestClient(app) as client:
         assert client.post('/api/v1/video/import', json={'path': str(source)}).status_code == 200
         analyzed = client.post('/api/v1/video/analyze', json={'mode': 'basic'})

@@ -7,17 +7,20 @@ import numpy as np
 
 from schemas import TimeRange
 from schemas.audio import INSUFFICIENT_BEATS_MESSAGE, AudioAnalysis, AudioPoint
-from selection.blend import BlendSamples
 from selection.frames import iter_range_frames
 from selection.models import ResolvedFrame
 from video.scene_detect import SceneEventReview, create_scene_detector
 from video.timing import video_origin
 
 
-def detect_range_scenes(path: Path, start: float, end: float,
-                        blend: BlendSamples | None = None, *, review_boundary: bool = False,
-                        transition_events: list[dict] | None = None,
-                        panel_events: list[dict] | None = None) -> list[TimeRange]:
+def detect_range_scenes(
+    path: Path,
+    start: float,
+    end: float,
+    *,
+    transition_events: list[dict] | None = None,
+    panel_events: list[dict] | None = None,
+) -> list[TimeRange]:
     cuts, found = [start], False
     review = SceneEventReview() if transition_events is not None or panel_events is not None else None
     detector = create_scene_detector()
@@ -27,11 +30,6 @@ def detect_range_scenes(path: Path, start: float, end: float,
         cuts.extend(detector.push(time, frame.image))
         if review is not None:
             review.push(time, frame.image)
-        if blend is not None and (review is not None or len(cuts) == 1 or (review_boundary and len(cuts) == 2)):
-            if frame.supports_sdr_blend:
-                blend.add(time, frame.image)
-            else:
-                blend.skip_message = '素材含超出当前 SDR 测量范围的色彩标记。请使用经过确认的 SDR 转换副本测量叠化。'
     if not found:
         raise ValueError('选区中没有可解码帧')
     cuts.extend(detector.finish())
@@ -51,26 +49,36 @@ def sample_range_frames(path: Path, start: float, end: float, count: int) -> lis
     targets = np.linspace(start, end, count + 2)[1:-1]
     best, distances = [None] * count, [float('inf')] * count
     first = None
+    last = None
     for frame in iter_range_frames(path, start, end):
         if first is None:
             first = frame
+        last = frame
         for i, target in enumerate(targets):
             distance = abs(frame.identity.actual_time - target)
             if distance < distances[i]:
                 best[i], distances[i] = frame, distance
     unique = {f.identity.pts: f for f in best if f is not None}
-    if count > 1 and len(unique) == 1:
-        # All interior targets can pick the same PTS on a sparse video clock.
-        # Keep another observed frame so temporal analysis can use the pair.
-        other = first if first.identity.pts not in unique else frame
+    if count > 1 and len(unique) == 1 and first is not None and last is not None:
+        other = first if first.identity.pts not in unique else last
         unique[other.identity.pts] = other
     return sorted(unique.values(), key=lambda f: f.identity.actual_time)
 
 
-def analyze_range_audio(path: Path, start: float, end: float, *, sample_rate: int = 22050,
-                        hop_length: int = 256) -> AudioAnalysis:
-    result = AudioAnalysis(duration=end - start, sample_rate=sample_rate, hop_length=hop_length,
-                           method='librosa-beat-range-v2-source-clock')
+def analyze_range_audio(
+    path: Path,
+    start: float,
+    end: float,
+    *,
+    sample_rate: int = 22050,
+    hop_length: int = 256,
+) -> AudioAnalysis:
+    result = AudioAnalysis(
+        duration=end - start,
+        sample_rate=sample_rate,
+        hop_length=hop_length,
+        method='librosa-beat-range-v2-source-clock',
+    )
     try:
         result.library_version = version('librosa')
         with av.open(str(path)) as container:
@@ -102,9 +110,10 @@ def analyze_range_audio(path: Path, start: float, end: float, *, sample_rate: in
             for converted in resampler.resample(None):
                 append(converted)
         step = max(1, int(np.ceil(len(y) / 800)))
-        result.waveform = [AudioPoint(time=start + i / sample_rate,
-                                     rms=float(np.sqrt(np.mean(y[i:i + step] ** 2))))
-                           for i in range(0, len(y), step)]
+        result.waveform = [
+            AudioPoint(time=start + i / sample_rate, rms=float(np.sqrt(np.mean(y[i:i + step] ** 2))))
+            for i in range(0, len(y), step)
+        ]
         if len(y) < 2048:
             result.status, result.message = 'insufficient', INSUFFICIENT_BEATS_MESSAGE
             return result
@@ -117,8 +126,12 @@ def analyze_range_audio(path: Path, start: float, end: float, *, sample_rate: in
         import librosa
 
         envelope = librosa.onset.onset_strength(y=y, sr=sample_rate, hop_length=hop_length)
-        tempo, beats = librosa.beat.beat_track(onset_envelope=envelope, sr=sample_rate,
-                                              hop_length=hop_length, units='time')
+        tempo, beats = librosa.beat.beat_track(
+            onset_envelope=envelope,
+            sr=sample_rate,
+            hop_length=hop_length,
+            units='time',
+        )
         result.beat_times = sorted(set(round(start + float(t), 6) for t in beats if 0 <= t < end - start))
         bpm = float(np.asarray(tempo).reshape(-1)[0])
         if len(result.beat_times) >= 3 and bpm > 0:

@@ -20,6 +20,36 @@ async fn select_directory(window: tauri::Window) -> Result<Option<String>, Strin
 async fn select_database(window: tauri::Window) -> Result<Option<String>, String> {
     window.dialog().file().add_filter("SQLite", &["db", "sqlite", "sqlite3"]).blocking_pick_file().map(|fp| fp.into_path().map(|p| p.to_string_lossy().into()).map_err(|e|e.to_string())).transpose()
 }
+#[tauri::command]
+async fn select_onnx_model(window: tauri::Window) -> Result<Option<String>, String> {
+    window
+        .dialog()
+        .file()
+        .add_filter("ONNX Model", &["onnx"])
+        .blocking_pick_file()
+        .map(|fp| fp.into_path().map(|p| p.to_string_lossy().into()).map_err(|e| e.to_string()))
+        .transpose()
+}
+#[tauri::command]
+fn reveal_in_explorer(path: String) -> Result<(), String> {
+    let target = std::path::PathBuf::from(&path);
+    if !target.exists() {
+        return Err("文件或目录不存在".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        let mut cmd = std::process::Command::new("explorer.exe");
+        if target.is_file() {
+            cmd.raw_arg(format!("/select,\"{}\"", target.display()));
+        } else {
+            cmd.arg(&target);
+        }
+        cmd.spawn().map_err(|e| format!("无法打开文件资源管理器：{e}"))?;
+    }
+    Ok(())
+}
 
 #[tauri::command]
 async fn select_video(window: tauri::Window) -> Result<Option<String>, String> {
@@ -48,7 +78,7 @@ fn main() {
             let service=Backend::new(app.path().resource_dir()?, data);
             service.start(); app.manage(service); Ok(())
         })
-        .invoke_handler(tauri::generate_handler![select_video, select_directory, select_database, backend_status, retry_backend, backend_log_path])
+        .invoke_handler(tauri::generate_handler![select_video, select_directory, select_database, select_onnx_model, reveal_in_explorer, backend_status, retry_backend, backend_log_path])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app,event| { if let tauri::RunEvent::Exit = event { app.state::<Backend>().stop(); } });

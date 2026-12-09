@@ -1,1 +1,1 @@
-export { LibraryView } from "./LibraryWorkspace";
+export { LibraryView, QUICK_TAGS } from "./LibraryWorkspace";

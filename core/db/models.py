@@ -64,8 +64,15 @@ class LibraryShot:
     manual_tags: list[str] = field(default_factory=list)
     automatic_tags: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+    starred: bool = False
+    note: str = ""
+    project_name: str = ""
+    video_filename: str = ""
+    video_fps: float = 0.0
     created_at: str = ""
     updated_at: str = ""
+    embedding: bytes | None = field(default=None, repr=False)
+    embedding_version: str = ""
 
 
 @dataclass
@@ -93,3 +100,6 @@ class FilterSet:
     min_confidence: float | None = None
     max_confidence: float | None = None
     project_id: int | None = None
+    starred_only: bool = False
+    min_frames: int | None = None
+    max_frames: int | None = None

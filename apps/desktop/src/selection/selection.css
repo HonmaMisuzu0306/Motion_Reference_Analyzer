@@ -10,8 +10,8 @@
 .selection-range,.selection-frame-tools,.selection-frame-navigation,.selection-actions{
   display:flex;align-items:center;gap:6px;flex-wrap:wrap;
 }
-.selection-controls button{padding:0 9px}
-.selection-controls input{width:76px;padding:0 6px;font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.selection-controls button{padding:0 8px;white-space:nowrap}
+.selection-controls input{width:74px;padding:0 6px;font-family:var(--font-mono);font-variant-numeric:tabular-nums}
 .selection-arrow,.selection-summary{color:var(--text-2)}
 .selection-summary{font-variant-numeric:tabular-nums}
 .selection-controls .selection-error{color:var(--red);overflow-wrap:anywhere}

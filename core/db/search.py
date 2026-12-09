@@ -31,26 +31,54 @@ class SearchRepository:
         self._fts5 = _fts5_enabled(self._conn)
         self._tags = TagRepository()
 
-    def search(self, filters: FilterSet) -> list[LibraryShot]:
+    def _build_where(self, filters: FilterSet) -> tuple[str, list[Any]]:
         params: list[Any] = []
-        conditions: list[str] = ["1=1"]
+        conditions: list[str] = [
+            "COALESCE(json_extract(s.provider_versions, '$.analysis_current'), 1) != 0"
+        ]
 
-        # FTS5 query
-        if filters.query and self._fts5:
-            conditions.append(
-                "s.id IN (SELECT rowid FROM shots_fts WHERE shots_fts MATCH ?)"
-            )
-            tokens = re.findall(r'\w+', filters.query, re.UNICODE)
-            if not tokens:
-                return []
-            params.append(' AND '.join('"' + token.replace('"', '""') + '"' for token in tokens))
-        elif filters.query:
-            # Fallback to LIKE on key JSON/text columns
-            like = f"%{filters.query}%"
-            conditions.append(
-                "(s.shot_id LIKE ? OR s.observations LIKE ? OR s.motion_type LIKE ? OR s.text_regions LIKE ? OR s.typography_tracks LIKE ?)"
-            )
-            params.extend([like, like, like, like, like])
+        query = (filters.query or "").strip()
+        if query:
+            escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like = f"%{escaped}%"
+            query_clauses = [
+                "s.note LIKE ? ESCAPE '\\'",
+                "s.shot_id LIKE ? ESCAPE '\\'",
+                "p.display_name LIKE ? ESCAPE '\\'",
+                "p.name LIKE ? ESCAPE '\\'",
+                "p.video_filename LIKE ? ESCAPE '\\'",
+                """s.id IN (
+                    SELECT st.shot_id FROM (
+                        SELECT shot_id, tag_id FROM shot_tags
+                        UNION SELECT shot_id, tag_id FROM automatic_shot_tags
+                    ) st JOIN tags t ON t.id = st.tag_id
+                    WHERE t.name LIKE ? ESCAPE '\\'
+                )""",
+            ]
+            params.extend([like, like, like, like, like, like])
+            if self._fts5:
+                tokens = re.findall(r"\w+", query, re.UNICODE)
+                if tokens:
+                    query_clauses.append(
+                        "s.id IN (SELECT rowid FROM shots_fts WHERE shots_fts MATCH ?)"
+                    )
+                    params.append(
+                        " AND ".join('"' + token.replace('"', '""') + '"' for token in tokens)
+                    )
+            else:
+                query_clauses.extend(
+                    [
+                        "s.observations LIKE ? ESCAPE '\\'",
+                        "s.motion_type LIKE ? ESCAPE '\\'",
+                        "s.text_regions LIKE ? ESCAPE '\\'",
+                        "s.typography_tracks LIKE ? ESCAPE '\\'",
+                    ]
+                )
+                params.extend([like, like, like, like])
+            conditions.append("(" + " OR ".join(query_clauses) + ")")
+
+        if filters.starred_only:
+            conditions.append("s.starred = 1")
 
         if filters.motion_types:
             placeholders = ",".join("?" for _ in filters.motion_types)
@@ -68,6 +96,18 @@ class SearchRepository:
         if filters.max_duration is not None:
             conditions.append("s.duration <= ?")
             params.append(filters.max_duration)
+
+        frame_expr = (
+            "MAX(1, CAST(ROUND(COALESCE(s.duration, 0) * "
+            "CASE WHEN p.video_fps > 0 THEN p.video_fps ELSE 24.0 END) AS INTEGER))"
+        )
+        if filters.min_frames is not None:
+            conditions.append(f"{frame_expr} >= ?")
+            params.append(filters.min_frames)
+
+        if filters.max_frames is not None:
+            conditions.append(f"{frame_expr} <= ?")
+            params.append(filters.max_frames)
 
         if filters.tags:
             placeholders = ",".join("?" for _ in filters.tags)
@@ -98,18 +138,23 @@ class SearchRepository:
         if filters.max_confidence is not None:
             conditions.append("s.motion_confidence <= ?")
             params.append(filters.max_confidence)
-        where_sql = " AND ".join(conditions)
 
+        return " AND ".join(conditions), params
+
+    def search(self, filters: FilterSet) -> list[LibraryShot]:
+        where_sql, params = self._build_where(filters)
         sql = f"""
-            SELECT DISTINCT s.* FROM shots s
+            SELECT DISTINCT s.*,
+                   COALESCE(NULLIF(p.display_name, ''), p.name) AS project_name,
+                   COALESCE(p.video_filename, '') AS video_filename,
+                   COALESCE(p.video_fps, 0.0) AS video_fps
+            FROM shots s
+            JOIN projects p ON p.id = s.project_id
             WHERE {where_sql}
             ORDER BY s.project_id DESC, s.start_time ASC, s.id ASC
             LIMIT ? OFFSET ?
         """
-        params.append(filters.limit)
-        params.append(filters.offset)
-
-        rows = self._conn.execute(sql, params).fetchall()
+        rows = self._conn.execute(sql, [*params, filters.limit, filters.offset]).fetchall()
         shots = [_row_to_shot(row) for row in rows]
         # Populate tags for each shot
         for shot in shots:
@@ -117,6 +162,17 @@ class SearchRepository:
             shot.manual_tags = self._tags.manual_names(shot.id)
             shot.automatic_tags = self._tags.automatic_names(shot.id)
         return shots
+
+    def count(self, filters: FilterSet) -> int:
+        where_sql, params = self._build_where(filters)
+        sql = f"""
+            SELECT COUNT(DISTINCT s.id)
+            FROM shots s
+            JOIN projects p ON p.id = s.project_id
+            WHERE {where_sql}
+        """
+        row = self._conn.execute(sql, params).fetchone()
+        return int(row[0]) if row else 0
 
     def get_unique_motion_types(self) -> list[str]:
         rows = self._conn.execute(

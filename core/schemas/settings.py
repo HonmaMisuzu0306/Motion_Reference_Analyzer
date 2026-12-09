@@ -1,33 +1,15 @@
-from pathlib import Path
-from urllib.parse import urlparse
-
-from pydantic import BaseModel, Field, field_validator
-
-
-class OCRModelPaths(BaseModel):
-    language: str = "ch"
-    detection_dir: Path
-    recognition_dir: Path
-    orientation_dir: Path | None = None
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class UserSettings(BaseModel):
-    schema_version: int = Field(default=1, ge=1, le=1)
-    ollama_url: str = "http://127.0.0.1:11434"
-    qwen_model_id: str = Field(default="qwen3-vl:4b", min_length=1, max_length=128)
-    ocr_models: list[OCRModelPaths] = Field(default_factory=list)
+    model_config = ConfigDict(extra="ignore")
 
-    @field_validator("ollama_url")
+    schema_version: int = Field(default=1, ge=1, le=1)
+    dino_model_path: str = ""
+
+    @field_validator("dino_model_path", mode="before")
     @classmethod
-    def local_service(cls, value):
-        u = urlparse(value)
-        if (
-            u.scheme != "http"
-            or u.hostname not in {"127.0.0.1", "localhost", "::1"}
-            or u.username
-            or u.password
-            or u.query
-            or u.fragment
-        ):
-            raise ValueError("仅支持本机 Ollama HTTP 服务地址")
-        return value.rstrip("/")
+    def clean_dino_model_path(cls, value):
+        if value is None:
+            return ""
+        return str(value).strip()

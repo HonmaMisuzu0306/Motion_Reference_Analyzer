@@ -53,9 +53,10 @@
 .steps b{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;font-size:11px}
 
 /* Models */
-.status-tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:12px}
-.status-tile{position:relative;display:flex;gap:14px;align-items:flex-start;margin:0}
-.status-tile p{font-size:12.5px;margin:4px 0}
+.status-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-bottom:12px}
+.status-tile{position:relative;display:flex;gap:14px;align-items:flex-start;margin:0;min-width:0}
+.status-tile>div{min-width:0}
+.status-tile p{font-size:12.5px;margin:4px 0;word-break:break-word}
 .status-tile .eyebrow{display:block;margin-bottom:2px}
 .tile-icon{flex:none;display:grid;place-items:center;width:38px;height:38px;border-radius:10px;background:var(--bg-3);color:var(--text-2)}
 .tile-dot{position:absolute;top:16px;right:16px;width:8px;height:8px;border-radius:50%;background:var(--bg-4)}
@@ -72,13 +73,33 @@
 /* Settings */
 .settings-page form{display:flex;flex-direction:column}
 .management-page fieldset.management-card{padding-top:16px}
-.management-page fieldset.management-card>legend{float:left;width:100%;padding:0;margin-bottom:6px}
+.management-page fieldset.management-card>legend{float:left;width:100%;padding:0;margin-bottom:10px}
 .management-page fieldset.management-card>legend+*{clear:both}
 .management-page fieldset:disabled{opacity:.6}
 .management-page fieldset>button{margin-top:6px}
-.path-control{display:flex;gap:6px;margin-top:6px;max-width:720px}
+.status-banner{display:flex;align-items:flex-start;gap:12px;padding:12px 14px;border-radius:var(--r-md);background:var(--bg-2);border:1px solid var(--line);margin-bottom:12px}
+.status-banner.green .tile-icon{background:var(--green-soft);color:var(--green)}
+.status-banner.orange .tile-icon{background:var(--orange-soft);color:var(--orange)}
+.status-banner.red .tile-icon{background:var(--red-soft);color:var(--red)}
+.status-banner-body{flex:1;min-width:0}
+.status-banner-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:2px}
+.status-banner-body p{margin:3px 0;font-size:12px;word-break:break-word}
+.path-meta{margin-bottom:10px}
+.path-meta p{margin:2px 0;font-size:11.5px;word-break:break-all}
+.path-control{display:flex;gap:6px;margin-top:6px;max-width:760px}
 .path-control input{flex:1;font-family:var(--font-mono);font-size:12px}
+.management-card label.toggle-row{display:flex;align-items:center;gap:10px;margin:6px 0 8px;font-size:13px;color:var(--text);cursor:pointer}
+.management-card label.toggle-row input[type="checkbox"]{display:inline-block;width:16px;height:16px;margin:0;accent-color:var(--accent);cursor:pointer}
 .save-bar{position:sticky;bottom:-40px;display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:12px 0;margin-top:4px;background:linear-gradient(transparent,var(--bg-0) 35%)}
 .save-bar .primary{height:34px;padding:0 20px}
+.card-footer-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.card-footer-actions .primary{height:32px;padding:0 18px}
+.cache-summary-row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:10px 12px;margin-top:8px;border-radius:var(--r-md);background:var(--bg-2);border:1px solid var(--line)}
+.cache-total{display:flex;flex-direction:column;gap:4px;min-width:0}
+.cache-total strong{font-size:15px;color:#fff}
+.cache-total p{margin:0;font-size:12px}
+.cache-actions{display:flex;align-items:center;gap:8px;flex:none}
+.cache-category-list{list-style:none;margin:10px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}
+.cache-category-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border-radius:var(--r-sm);background:var(--bg-0);border:1px solid var(--line);font-size:12px}
 
 @media(max-width:1000px){.status-tiles{grid-template-columns:1fr}.management-page{padding:20px}}

@@ -1,6 +1,7 @@
 """Stream display frames through DINOv2 and apply the validated A1 cut rules."""
 import logging
 import os
+from collections.abc import Sequence
 from functools import lru_cache
 from math import isfinite
 from pathlib import Path
@@ -8,8 +9,11 @@ from threading import Lock
 
 import cv2
 import numpy as np
+from PIL import Image
 
 BATCH_SIZE = 64
+DINO_EMBEDDING_VERSION = "dinov2-s14-v1"
+DINO_EMBEDDING_DIM = 384
 MIN_JUMP = 0.14
 PEAK_RATIO = 1.4
 FULL_FRAME_JUMP = 0.46
@@ -23,6 +27,65 @@ _PROVIDERS = ('DmlExecutionProvider', 'CUDAExecutionProvider', 'CPUExecutionProv
 _SESSION_LOCK = Lock()
 _RUN_LOCK = Lock()  # DirectML requires serial Run calls on a shared session.
 _LOG = logging.getLogger(__name__)
+
+
+_PROVIDER_LABELS = {
+    'DmlExecutionProvider': ('gpu', 'DirectML GPU 加速'),
+    'CUDAExecutionProvider': ('gpu', 'CUDA GPU 加速'),
+    'CPUExecutionProvider': ('cpu', 'CPU 推理'),
+}
+
+
+def default_dino_path() -> Path:
+    return Path.home() / '.cache/mra-v21-dino/dinov2-s14-fp16.onnx'
+
+
+def clear_dino_cache() -> None:
+    with _SESSION_LOCK:
+        cache_clear = getattr(_load_session, 'cache_clear', None)
+        if cache_clear is not None:
+            cache_clear()
+
+
+def _configured_dino_path() -> str:
+    try:
+        from app.runtime_paths import get_runtime_paths
+        from app.settings import SettingsStore
+
+        paths = get_runtime_paths()
+        if paths.settings.is_file():
+            return SettingsStore(paths).load().dino_model_path
+    except Exception as exc:
+        _LOG.debug('Failed to load configured DINOv2 path from settings: %s', exc)
+    return ''
+
+
+def _candidate_paths(configured_path: str | None = None) -> list[tuple[str, Path]]:
+    candidates: list[tuple[str, Path]] = []
+    override = (os.getenv('MRA_DINO_ONNX_PATH') or '').strip()
+    if override:
+        candidates.append(('env', _expand_model_path(override)))
+    setting_value = (configured_path if configured_path is not None else _configured_dino_path()).strip()
+    if setting_value:
+        candidates.append(('settings', _expand_model_path(setting_value)))
+    candidates.append(('default', default_dino_path()))
+    return candidates
+
+
+def _expand_model_path(value: str) -> Path:
+    path = Path(value)
+    try:
+        return path.expanduser()
+    except RuntimeError:
+        return path
+
+
+def _onnx_runtime_available() -> bool:
+    try:
+        import onnxruntime  # noqa: F401
+        return True
+    except (ImportError, OSError):
+        return False
 
 
 @lru_cache(maxsize=1)
@@ -48,17 +111,246 @@ def _load_session(path: Path):
     return None
 
 
-def dino_session():
+def dino_model():
     if os.getenv('MRA_SCENE_ENGINE') == 'fallback':
-        return None
-    override = os.getenv('MRA_DINO_ONNX_PATH')
-    paths = [Path(override).expanduser()] if override else []
-    paths.append(Path.home() / '.cache/mra-v21-dino/dinov2-s14-fp16.onnx')
-    for path in paths:
-        if path.is_file():
+        return None, None
+    for _, path in _candidate_paths():
+        if path.suffix.lower() == '.onnx' and path.is_file():
+            resolved = path.resolve()
             with _SESSION_LOCK:
-                return _load_session(path.resolve())
-    return None
+                return resolved, _load_session(resolved)
+    return None, None
+
+
+def dino_session():
+    return dino_model()[1]
+
+
+def _prepare_dino_frame(image: np.ndarray) -> np.ndarray:
+    rgb = cv2.resize(image[:, :, ::-1].astype(np.float32), (126, 126), interpolation=cv2.INTER_LINEAR)
+    return ((rgb / 255 - _MEAN) / _STD).transpose(2, 0, 1)
+
+
+def _small_frame(image: np.ndarray) -> np.ndarray:
+    return cv2.resize(image, (128, 128), interpolation=cv2.INTER_AREA)
+
+
+def is_flat_frame(small_bgr: np.ndarray) -> bool:
+    """Identify near-solid black or white in a 128×128 BGR image."""
+    black = np.mean(cv2.inRange(small_bgr, (0, 0, 0), (8, 8, 8)) != 0)
+    white = np.mean(cv2.inRange(small_bgr, (247, 247, 247), (255, 255, 255)) != 0)
+    return bool(max(black, white) >= 0.98)
+
+
+def infer_frame_tokens(session, inputs: np.ndarray) -> np.ndarray:
+    with _RUN_LOCK:
+        features, = session.run(["features"], {"pixel_values": inputs})
+    return features
+
+
+def _normalize_embedding(vec: np.ndarray) -> np.ndarray:
+    norm = np.linalg.norm(vec, axis=-1, keepdims=True)
+    if not np.all(np.isfinite(norm) & (norm > 0)):
+        raise ValueError("Expected finite, nonzero DINOv2 features")
+    return vec / norm
+
+
+def pool_frame_embedding(token_features: np.ndarray) -> np.ndarray:
+    """Combine the CLS and global patch tokens, then average over frames."""
+    tokens = np.asarray(token_features, dtype=np.float32)
+    if tokens.ndim not in (2, 3) or tokens.shape[-2:] != (11, DINO_EMBEDDING_DIM) or not tokens.size:
+        raise ValueError("Expected DINOv2 features of shape (11, 384) or (N, 11, 384)")
+    frames = _normalize_embedding(tokens[..., 0, :] + tokens[..., 1, :])
+    return frames if tokens.ndim == 2 else _normalize_embedding(frames.mean(axis=0))
+
+
+def encode_embedding(vec: np.ndarray) -> bytes:
+    values = np.asarray(vec, dtype=np.float32)
+    if values.shape != (DINO_EMBEDDING_DIM,) or not np.all(np.abs(values) <= np.finfo(np.float16).max):
+        raise ValueError("Expected 384 finite values representable as float16")
+    return values.astype("<f2").tobytes()
+
+
+def decode_embedding(blob: bytes | None) -> np.ndarray | None:
+    if not isinstance(blob, bytes) or len(blob) != 2 * DINO_EMBEDDING_DIM:
+        return None
+    vec = np.frombuffer(blob, dtype="<f2").astype(np.float32)
+    return vec if np.all(np.isfinite(vec)) else None
+
+
+def extract_image_embeddings(images: Sequence[np.ndarray]) -> list[np.ndarray | None]:
+    results: list[np.ndarray | None] = [None] * len(images)
+    if not results:
+        return results
+    try:
+        session = dino_session()
+    except Exception:
+        _LOG.warning("Could not load the DINOv2 session for similarity search", exc_info=True)
+        return results
+    if session is None:
+        return results
+
+    for start in range(0, len(images), BATCH_SIZE):
+        batch = images[start:start + BATCH_SIZE]
+        inputs = np.empty((len(batch), 3, 126, 126), dtype=np.float16)
+        indices = []
+        for offset, image in enumerate(batch, start):
+            try:
+                inputs[len(indices)] = _prepare_dino_frame(_small_frame(image))
+                indices.append(offset)
+            except (cv2.error, ValueError, IndexError):
+                _LOG.warning("Could not prepare a DINOv2 image", exc_info=True)
+        if not indices:
+            continue
+        try:
+            features = infer_frame_tokens(session, inputs[:len(indices)])
+        except Exception:
+            _LOG.warning("DINOv2 image inference failed", exc_info=True)
+            continue
+        for index, tokens in zip(indices, features):
+            try:
+                results[index] = pool_frame_embedding(tokens)
+            except ValueError:
+                _LOG.warning("Could not pool DINOv2 image features", exc_info=True)
+    return results
+
+
+def extract_shot_embeddings_from_paths(
+    path_groups: Sequence[Sequence[str | Path]],
+) -> list[np.ndarray | None]:
+    """Share each inference batch across shots while keeping decoded frames bounded."""
+    results = []
+    shots_per_batch = max(1, BATCH_SIZE // 3)
+    for start in range(0, len(path_groups), shots_per_batch):
+        images = []
+        spans = []
+        for paths in path_groups[start:start + shots_per_batch]:
+            begin = len(images)
+            for path in dict.fromkeys(map(Path, paths)):
+                try:
+                    with Image.open(path) as image:
+                        images.append(_small_frame(np.asarray(image.convert("RGB"))[:, :, ::-1]))
+                except FileNotFoundError:
+                    continue
+                except (OSError, ValueError, cv2.error, Image.DecompressionBombError):
+                    _LOG.warning("Could not read a DINOv2 representative image: %s", path, exc_info=True)
+                if len(images) - begin == 3:
+                    break
+            spans.append((begin, len(images)))
+
+        frame_embeddings = extract_image_embeddings(images)
+        for begin, end in spans:
+            frames = [vec for vec in frame_embeddings[begin:end] if vec is not None]
+            try:
+                results.append(_normalize_embedding(np.mean(frames, axis=0)) if frames else None)
+            except ValueError:
+                _LOG.warning("Could not pool DINOv2 shot features", exc_info=True)
+                results.append(None)
+    return results
+
+
+def extract_shot_embedding_from_paths(paths: Sequence[str | Path]) -> np.ndarray | None:
+    return extract_shot_embeddings_from_paths([paths])[0]
+
+
+def inspect_dino_status(configured_path: str | None = None) -> dict:
+    configured = (configured_path if configured_path is not None else _configured_dino_path()).strip()
+    default_path = str(default_dino_path())
+    runtime_installed = _onnx_runtime_available()
+
+    if os.getenv('MRA_SCENE_ENGINE') == 'fallback':
+        return {
+            'available': False,
+            'mode': 'fallback',
+            'provider': None,
+            'provider_label': '轻量分镜（回退模式）',
+            'runtime_installed': runtime_installed,
+            'configured_path': configured,
+            'active_path': None,
+            'default_path': default_path,
+            'source': 'none',
+            'message': '当前通过环境变量强制使用轻量分镜回退模式',
+            'error': None,
+        }
+
+    if not runtime_installed:
+        return {
+            'available': False,
+            'mode': 'fallback',
+            'provider': None,
+            'provider_label': '轻量分镜（回退模式）',
+            'runtime_installed': False,
+            'configured_path': configured,
+            'active_path': None,
+            'default_path': default_path,
+            'source': 'none',
+            'message': 'ONNX 运行时未安装，当前自动使用轻量分镜',
+            'error': '未检测到 onnxruntime 运行库',
+        }
+
+    candidates = _candidate_paths(configured)
+    missing_error = None
+    if configured:
+        configured_file = _expand_model_path(configured)
+        if not configured_file.is_file():
+            missing_error = f'指定权重文件不存在：{configured}'
+        elif configured_file.suffix.lower() != '.onnx':
+            missing_error = '请选择 .onnx 格式的 DINOv2 权重文件'
+
+    for source, path in candidates:
+        if path.suffix.lower() != '.onnx' or not path.is_file():
+            continue
+        resolved = path.resolve()
+        with _SESSION_LOCK:
+            session = _load_session(resolved)
+        if session is not None:
+            provider = session.get_providers()[0]
+            mode, provider_label = _PROVIDER_LABELS.get(provider, ('cpu', provider))
+            source_hint = {
+                'env': '环境变量指定权重',
+                'settings': '设置页指定权重',
+                'default': '默认缓存目录权重',
+            }[source]
+            return {
+                'available': True,
+                'mode': mode,
+                'provider': provider,
+                'provider_label': provider_label,
+                'runtime_installed': True,
+                'configured_path': configured,
+                'active_path': str(resolved),
+                'default_path': default_path,
+                'source': source,
+                'message': f'DINOv2 已就绪（{provider_label} · {source_hint}）',
+                'error': missing_error if source != 'settings' else None,
+            }
+        return {
+            'available': False,
+            'mode': 'fallback',
+            'provider': None,
+            'provider_label': '轻量分镜（回退模式）',
+            'runtime_installed': True,
+            'configured_path': configured,
+            'active_path': None,
+            'default_path': default_path,
+            'source': source,
+            'message': 'DINOv2 权重加载失败，已自动回退轻量分镜',
+            'error': f'无法加载模型文件：{resolved}',
+        }
+
+    return {
+        'available': False,
+        'mode': 'fallback',
+        'provider': None,
+        'provider_label': '轻量分镜（回退模式）',
+        'runtime_installed': True,
+        'configured_path': configured,
+        'active_path': None,
+        'default_path': default_path,
+        'source': 'none',
+        'message': '未检测到 DINOv2 权重，当前使用轻量分镜；可选配本地 dinov2-s14-fp16.onnx 提升分镜准确度',
+        'error': missing_error,
+    }
 
 
 def _image_similarity(cosine: np.ndarray) -> np.ndarray:
@@ -137,23 +429,17 @@ class DinoSceneDetector:
         if not isfinite(time) or (self._times and time <= self._times[-1]):
             raise ValueError('帧时间必须有限且严格递增')
 
-        small = cv2.resize(image, (128, 128), interpolation=cv2.INTER_AREA)
-        black = np.mean(cv2.inRange(small, (0, 0, 0), (8, 8, 8)) != 0)
-        white = np.mean(cv2.inRange(small, (247, 247, 247), (255, 255, 255)) != 0)
-        self._flat.append(max(black, white) >= 0.98)
+        small = _small_frame(image)
+        self._flat.append(is_flat_frame(small))
         self._times.append(time)
-        rgb = cv2.resize(small[:, :, ::-1].astype(np.float32), (126, 126),
-                         interpolation=cv2.INTER_LINEAR)
-        self._batch[self._used] = ((rgb / 255 - _MEAN) / _STD).transpose(2, 0, 1)
+        self._batch[self._used] = _prepare_dino_frame(small)
         self._used += 1
         if self._used == BATCH_SIZE:
             self._flush()
         return []
 
     def _flush(self):
-        with _RUN_LOCK:
-            features, = self._session.run(['features'], {'pixel_values': self._batch[:self._used]})
-        self._features.append(features)
+        self._features.append(infer_frame_tokens(self._session, self._batch[:self._used]))
         self._used = 0
 
     def finish(self) -> list[float]:

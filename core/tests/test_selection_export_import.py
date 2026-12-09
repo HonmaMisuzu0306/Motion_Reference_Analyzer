@@ -16,7 +16,7 @@ def test_local_export_has_exact_identity_warnings_and_no_motion_for_frame(tmp_pa
     json_path = export_selection(record, 'json', tmp_path)
     assert json.loads(json_path.read_text(encoding='utf-8'))['result']['time']['pts'] == 640
     text = export_selection(record, 'markdown', tmp_path).read_text(encoding='utf-8')
-    assert '0.040' in text and '640' in text and '单帧不能判断运动' in text and '居中' in text
+    assert '0.040' in text and '参考单帧' in text and 'sha' in text and '单帧不能判断运动' in text
 
 
 def test_historical_clip_exports_keep_the_audio_overview_without_cut_ratings(tmp_path):

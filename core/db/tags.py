@@ -77,9 +77,9 @@ class TagRepository:
             tag = self.ensure(name, commit=False)
             self._conn.execute("INSERT INTO automatic_shot_tags VALUES (?,?)", (shot_id, tag.id))
 
-    def set_shot_tags(self, shot_db_id: int, tag_names: list[str]) -> None:
+    def set_shot_tags(self, shot_db_id: int, tag_names: list[str], *, commit: bool = True) -> None:
         """Replace all tags for a shot."""
-        with self._conn:
+        def replace():
             self._conn.execute("DELETE FROM shot_tags WHERE shot_id = ?", (shot_db_id,))
             for name in set(tag_names):
                 tag = self.ensure(name, commit=False)
@@ -87,6 +87,12 @@ class TagRepository:
                     "INSERT OR IGNORE INTO shot_tags (shot_id, tag_id) VALUES (?, ?)",
                     (shot_db_id, tag.id),
                 )
+
+        if commit:
+            with self._conn:
+                replace()
+        else:
+            replace()
 
     def add_shot_tag(self, shot_db_id: int, tag_name: str) -> None:
         tag = self.ensure(tag_name)

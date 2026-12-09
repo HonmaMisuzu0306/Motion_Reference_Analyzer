@@ -72,7 +72,9 @@ def locate_frame(path: Path, time: float, *, pts: int | None = None,
         return ResolvedFrame(_identity(stream, chosen, digest, time), display_bgr(chosen, stream))
 
 
-def iter_range_frames(path: Path, start: float, end: float) -> Iterator[ResolvedFrame]:
+def iter_range_frames(
+    path: Path, start: float, end: float, *, include_start_frame: bool = False,
+) -> Iterator[ResolvedFrame]:
     if not all(isfinite(t) for t in (start, end)) or not 0 <= start < end:
         raise ValueError('无效解码范围')
     digest = source_digest(path)
@@ -81,10 +83,18 @@ def iter_range_frames(path: Path, start: float, end: float) -> Iterator[Resolved
             raise ValueError('视频没有可解码画面')
         stream = container.streams.video[0]
         _seek(container, stream, start)
+        preceding = None
         for frame in container.decode(stream):
             if frame.pts is None:
                 raise ValueError('视频帧缺少实际时间戳')
             identity = _identity(stream, frame, digest, start)
+            if include_start_frame and identity.actual_time < start:
+                preceding = frame, identity
+                continue
+            if preceding is not None and identity.actual_time > start:
+                previous, previous_identity = preceding
+                yield ResolvedFrame(previous_identity, display_bgr(previous, stream))
+            preceding = None
             if identity.actual_time >= end:
                 break
             if identity.actual_time >= start:
@@ -94,3 +104,6 @@ def iter_range_frames(path: Path, start: float, end: float) -> Iterator[Resolved
                                 and stream.codec_context.color_trc in (1, 2, 6, 13)
                                 and stream.codec_context.color_primaries in (1, 2, 5, 6))
                 yield ResolvedFrame(identity, display_bgr(frame, stream), supports_sdr)
+        if preceding is not None:
+            previous, identity = preceding
+            yield ResolvedFrame(identity, display_bgr(previous, stream))

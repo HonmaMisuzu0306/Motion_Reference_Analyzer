@@ -80,36 +80,3 @@ def test_invalid_expansion_rejected_before_bgr_allocation(sar, width, height):
         display_dimensions(stream)
     with pytest.raises(ValueError, match='像素宽高比'):
         display_bgr(frame, stream)
-
-
-def test_ae_position_curve_uses_square_pixel_distance_in_rotated_clip(tmp_path):
-    from cv.motion_analyzer import analyze_shot_motion
-    from recipe.ae_script import build_ae_setup
-    from schemas import Shot, TimeRange
-    from tests.test_motion_benchmark import benchmark
-
-    source = benchmark.generate_case(tmp_path, 'out_and_back', duration=.5)['video_path']
-    tagged = tmp_path/'rotated-pasp.mp4'
-    with av.open(str(source)) as original, av.open(str(tagged), 'w') as out:
-        src = original.streams.video[0]
-        track = out.add_stream_from_template(src)
-        track.codec_context.sample_aspect_ratio = Fraction(3, 4)
-        track.set_display_rotation(90)
-        for packet in original.demux(src):
-            if packet.size:
-                packet.stream = track
-                out.mux(packet)
-    meta = read_video_metadata(tagged)
-    assert (meta['width'], meta['height']) == (180, 240)
-    measured = analyze_shot_motion(tagged, 0, .5, meta['width'], meta['height'])
-    shot = Shot(shot_id='sar', time=TimeRange(start=0, end=.5, duration=.5), measured_motion=measured)
-    setup = build_ae_setup(shot.model_dump(), width=180, height=240, fps=meta['fps'], padded=True)
-    assert (setup['width'], setup['height']) == (180, 240)
-    curve, = setup['curves']
-    assert curve['property'] == 'position_y'
-    values = [p['value'] * 240 / 100 for p in curve['points']]
-    # Source's ~63.3-pixel excursion shrinks horizontally by 3/4, then rotates upwards.
-    assert min(values) == pytest.approx(-63.3 * .75, abs=1)
-    assert abs(values[-1]) < 1
-    padding = setup['artwork_padding']
-    assert padding['bottom_px'] == 48 and padding['top_px'] <= 1

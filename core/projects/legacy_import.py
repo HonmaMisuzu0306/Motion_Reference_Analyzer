@@ -10,7 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from app.runtime_paths import RuntimePaths
-from db.schema import init_schema
+from db.schema import SCHEMA_VERSION, init_schema
 
 
 def import_legacy_library(source_db: Path, source_root: Path, target: RuntimePaths):
@@ -46,8 +46,8 @@ def import_legacy_library(source_db: Path, source_root: Path, target: RuntimePat
                 closing(sqlite3.connect(snapshot)) as copy,
             ):
                 version = source.execute("PRAGMA user_version").fetchone()[0]
-                if version < 3 or version > 6:
-                    raise ValueError(f"支持 schema 3–6 的旧库，当前为 {version}")
+                if version < 3 or version > SCHEMA_VERSION:
+                    raise ValueError(f"支持 schema 3–{SCHEMA_VERSION} 的旧库，当前为 {version}")
                 source.backup(copy)
                 init_schema(copy)
                 copy.row_factory = sqlite3.Row
@@ -169,10 +169,11 @@ def import_legacy_library(source_db: Path, source_root: Path, target: RuntimePat
                     raise ValueError("仅允许导入到为空的参考库")
                 for table in tables:
                     cursor = read_copy.execute(f"SELECT * FROM {table}")
+                    columns = ",".join(f'"{column[0]}"' for column in cursor.description)
                     placeholders = ",".join("?" for _ in cursor.description)
                     while batch := cursor.fetchmany(256):
                         destination.executemany(
-                            f"INSERT INTO {table} VALUES ({placeholders})", batch
+                            f"INSERT INTO {table} ({columns}) VALUES ({placeholders})", batch
                         )
                 if destination.execute("PRAGMA foreign_key_check").fetchall():
                     raise ValueError("目标库关联校验失败")
